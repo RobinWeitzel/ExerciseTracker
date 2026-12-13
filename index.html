@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exercise Tracker</title>
+  <meta name="description" content="Log workouts in the browser and export them as CSV for analysis.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23257de0'/%3E%3Cpath d='M6 13h3v6H6zM23 13h3v6h-3zM9 11h3v10H9zM20 11h3v10h-3zM12 15h8v2h-8z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/log">Exercise Tracker</a>
+    <nav>
+      <a href="#/log" data-view="log">Log</a>
+      <a href="#/history" data-view="history">History</a>
+      <a href="#/progress" data-view="progress">Progress</a>
+      <a href="#/library" data-view="library">Library</a>
+      <a href="#/data" data-view="data">Data</a>
+    </nav>
+  </header>
+  <div id="banner"></div>
+  <main id="view"><p class="muted">Loading…</p></main>
+  <div id="toast" role="status" hidden></div>
+  <noscript><p>This app needs JavaScript.</p></noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
