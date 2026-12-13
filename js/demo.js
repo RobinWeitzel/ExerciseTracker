@@ -1,5 +1,7 @@
 // Made-up training data so the app can be tried out. Deterministic (seeded).
-import { todayISO, weekStart } from './model.js';
+// Four 4-week mesocycles (3 build weeks with RPE 7 -> 8 -> 9, then a deload),
+// prescribed RPEs, actual RPEs with good and bad days and fatigue across sets.
+import { todayISO, weekStart, addDays } from './model.js';
 
 function rng(seed) {
   return () => {
@@ -10,58 +12,83 @@ function rng(seed) {
   };
 }
 
-export function demoWorkouts(weeks = 16) {
+export function demoWorkouts(weeks = 16, blockLength = 4) {
   const rand = rng(42);
   const r25 = (v) => Math.round(v / 2.5) * 2.5;
+  const half = (v) => Math.round(v * 2) / 2;
   const pick = (arr) => arr[Math.floor(rand() * arr.length)];
   const today = todayISO();
-  const start = new Date(weekStart(today) + 'T00:00:00Z');
-  start.setUTCDate(start.getUTCDate() - 7 * weeks);
+  const start = addDays(weekStart(today), -7 * weeks);
 
-  const sets = (n, weight, reps, rpes, type = 'working') =>
-    Array.from({ length: n }, (_, i) => ({ type, weight, reps, rpe: Array.isArray(rpes) ? rpes[i] : rpes }));
-  const warmups = (top) => [...sets(1, r25(top * 0.5), 5, null, 'warmup'), ...sets(1, r25(top * 0.75), 3, null, 'warmup')];
-  const topAndBackoff = (top, wk) => {
-    const rpe = Math.min(9.5, 7 + (wk % 4) * 0.5);
+  // Weight for `reps` reps at `rpe`, given an estimated 1RM (inverse Epley with RIR).
+  const weightFor = (e1rm, reps, rpe) => r25(e1rm / (1 + (reps + 10 - rpe) / 30));
+  // Actual RPE: prescription + the day's form + fatigue over the sets.
+  const felt = (target, day, k, n) => Math.min(10, Math.max(5, half(target + day + (k >= n / 2 ? 0.5 : 0) * (rand() < 0.7 ? 1 : 0))));
+
+  const sets = (n, weight, reps, target, day, type = 'working') =>
+    Array.from({ length: n }, (_, k) => ({ type, weight, reps, targetRpe: target, rpe: felt(target, day, k, n) }));
+  const warmups = (top) => [
+    { type: 'warmup', weight: r25(top * 0.5), reps: 5 },
+    { type: 'warmup', weight: r25(top * 0.75), reps: 3 },
+  ];
+  // Main lift: top set of 3, then 4 back-off sets of 5 one RPE lower. Deload: 3×5 @ 6.
+  const mainLift = (e1rm, wib, deload, day) => {
+    if (deload) {
+      const w = weightFor(e1rm * 0.9, 5, 6);
+      return [...warmups(w), ...sets(3, w, 5, 6, day)];
+    }
+    const t = 6 + wib; // weeks 1-3: RPE 7, 8, 9
+    const top = weightFor(e1rm, 3, t);
     return [
       ...warmups(top),
-      ...sets(1, top, 3, rpe, 'top'),
-      ...sets(4, r25(top * 0.87), 5, [rpe - 0.5, rpe - 0.5, rpe, rpe].map((x) => Math.max(6, x)), 'backoff'),
+      ...sets(1, top, 3, t, day, 'top'),
+      ...sets(4, weightFor(e1rm, 5, t - 1), 5, t - 1, day, 'backoff'),
     ];
   };
+  const accessory = (n, weight, reps, deload, day) => sets(deload ? Math.max(2, n - 1) : n, weight, reps, deload ? 6 : 8, day);
 
   const days = [
-    (wk) => [
-      { category: 'Shoulders', exercise: 'OHP', sets: topAndBackoff(r25(55 + wk * 0.9), wk) },
-      { category: 'Shoulders', exercise: 'Side Raises', variation: 'Dumbbell', sets: sets(3, 10 + Math.floor(wk / 6) * 2, 12 + Math.floor(rand() * 4), pick([8, 8.5, 9])) },
-      { category: 'Back', exercise: 'Pull-up', variation: 'Weighted', sets: sets(4, r25(5 + wk * 0.6), 6, [7, 7.5, 8, 8.5]) },
+    ({ b, wib, deload, day }) => [
+      { category: 'Shoulders', exercise: 'OHP', sets: mainLift(72 * (1 + 0.03 * b), wib, deload, day) },
+      { category: 'Shoulders', exercise: 'Side Raises', variation: 'Dumbbell', sets: accessory(3, 10 + 2 * Math.floor(b / 2), 12, deload, day) },
+      { category: 'Back', exercise: 'Pull-up', variation: 'Weighted', sets: accessory(4, r25(5 + b * 2.5), 6, deload, day + 0.5) },
     ],
-    (wk) => [
-      { category: 'Legs', exercise: 'Squat', variation: 'High bar', sets: topAndBackoff(r25(110 + wk * 2), wk) },
-      { category: 'Legs', exercise: 'Romanian Deadlift', sets: sets(3, r25(90 + wk * 1.5), 8, [7, 7.5, 8]) },
-      { category: 'Shoulders', exercise: 'OHP', variation: 'Seated dumbbell', sets: sets(3, 20 + Math.floor(wk / 4) * 2, 10, [7.5, 8, 8.5]) },
+    ({ b, wib, deload, day }) => [
+      { category: 'Legs', exercise: 'Squat', variation: 'High bar', sets: mainLift(140 * (1 + 0.035 * b), wib, deload, day) },
+      { category: 'Legs', exercise: 'Romanian Deadlift', sets: accessory(3, r25(95 + b * 5), 8, deload, day) },
+      { category: 'Shoulders', exercise: 'OHP', variation: 'Seated dumbbell', sets: accessory(3, 20 + 2 * b, 10, deload, day + 0.5) },
     ],
-    (wk) => [
-      { category: 'Chest', exercise: 'Bench Press', sets: topAndBackoff(r25(85 + wk * 1.2), wk) },
-      { category: 'Back', exercise: 'Barbell Row', sets: sets(4, r25(70 + wk * 1.2), 8, [7, 7.5, 8, 8]) },
-      { category: 'Shoulders', exercise: 'OHP', variation: 'Pause', sets: sets(3, r25(45 + wk * 0.6), 5, [7, 7.5, 8]) },
-      { category: 'Shoulders', exercise: 'Side Raises', variation: 'Cable', sets: sets(3, 7.5, 15, 9) },
+    ({ b, wib, deload, day }) => [
+      { category: 'Chest', exercise: 'Bench Press', sets: mainLift(105 * (1 + 0.025 * b), wib, deload, day) },
+      { category: 'Back', exercise: 'Barbell Row', sets: accessory(4, r25(75 + b * 2.5), 8, deload, day) },
+      { category: 'Shoulders', exercise: 'OHP', variation: 'Pause', sets: deload ? sets(2, r25(45 + b * 2.5), 5, 6, day) : sets(3, r25(50 + b * 2.5), 5, 7.5, day + 0.5) },
+      { category: 'Shoulders', exercise: 'Side Raises', variation: 'Cable', sets: accessory(3, 7.5, 15, deload, day + 0.5) },
     ],
   ];
 
   const workouts = [];
   for (let wk = 0; wk < weeks; wk++) {
+    const b = Math.floor(wk / blockLength);
+    const wib = (wk % blockLength) + 1;
+    const deload = wib === blockLength;
     [0, 2, 4].forEach((offset, i) => {
-      const d = new Date(start);
-      d.setUTCDate(d.getUTCDate() + wk * 7 + offset);
-      const date = d.toISOString().slice(0, 10);
-      if (date > today || rand() < 0.06) return;
+      const date = addDays(start, wk * 7 + offset);
+      if (date > today || rand() < 0.05) return;
+      // The day's form: mostly normal, sometimes a bad or a great day. Fatigue builds over a block.
+      const day = pick([-0.5, 0, 0, 0, 0, 0.5]) + (rand() < 0.08 ? 1 : 0) + (deload ? 0 : (wib - 1) * 0.15);
+      const entries = days[i]({ b, wib, deload, day }).map((e) => ({ unit: 'kg', ...e }));
+      const rated = entries.flatMap((e) => e.sets).filter((s) => s.rpe != null).map((s) => s.rpe);
       workouts.push({
         date,
+        block: `Block ${b + 1}`,
+        blockWeek: wib,
+        deload,
         bodyweight: i === 0 ? Math.round((80 + wk * 0.1 + (rand() - 0.5)) * 10) / 10 : null,
         bodyweightUnit: 'kg',
-        notes: rand() < 0.1 ? pick(['Slept badly', 'Felt strong', 'Short on time']) : '',
-        entries: days[i](wk).map((e) => ({ unit: 'kg', ...e })),
+        sessionRpe: half(rated.reduce((a, v) => a + v, 0) / rated.length + 0.5),
+        durationMin: Math.round(55 + rand() * 25 - (deload ? 15 : 0)),
+        notes: day >= 1 ? 'Rough day' : rand() < 0.08 ? pick(['Felt strong', 'Short on time']) : '',
+        entries,
       });
     });
   }

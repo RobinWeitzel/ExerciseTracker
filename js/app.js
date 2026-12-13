@@ -3,20 +3,23 @@ import {
   SET_TYPES, SET_TYPE_LABELS, UNITS, CSV_COLUMNS, uid, norm, key, todayISO, formatDate,
   parseNum, parseSeconds, formatSeconds, fromKg, round, findExercise, findVariation, findCategory,
   resolveNamedWorkout, workoutToNamed, flattenRows, rowToRecord, recordsToNamedWorkouts, summarizeSets,
+  blockFor, inferBlockShape, findBlock, parseIntList, weekStart, addDays,
 } from './model.js';
 import { parseQuick } from './parser.js';
 import { toCSV, parseCSVObjects } from './csv.js';
 import { lineChart, stackedColumns, formatTick } from './charts.js';
 import { METRICS, filterRows, dailyMetric, repMaxes, weeklySetsByCategory, bodyweightSeries } from './analysis.js';
 import { demoWorkouts } from './demo.js';
+import { renderRpe } from './rpe.js';
+import { h, $view, fill, toast, field, select, sortByName, sortByCreated, SERIES_VARS, OTHER_COLOR, rangeFrom, tile, seriesTable } from './ui.js';
 
 // ---------------------------------------------------------------------------
 // State
 
-const state = { categories: [], exercises: [], variations: [], workouts: [] };
+const state = { categories: [], exercises: [], variations: [], blocks: [], workouts: [] };
 const SETTINGS_KEY = 'et.settings';
 const DRAFT_KEY = 'et.draft';
-const DEFAULT_COLUMNS = { rir: false, rest: false, tempo: false, duration: false, distance: false, notes: true };
+const DEFAULT_COLUMNS = { target: true, rir: false, rest: false, tempo: false, duration: false, distance: false, notes: true };
 const settings = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { /* ignore */ }
@@ -28,7 +31,8 @@ const COLS = [
   { k: 'type', label: 'Type' },
   { k: 'weight', label: 'Weight', w: 'num' },
   { k: 'reps', label: 'Reps', w: 'num' },
-  { k: 'rpe', label: 'RPE', w: 'num' },
+  { k: 'target', label: 'Target', w: 'num', optional: true, title: 'Prescribed RPE' },
+  { k: 'rpe', label: 'RPE', w: 'num', title: 'RPE as it felt' },
   { k: 'rir', label: 'RIR', w: 'num', optional: true, title: 'Reps in reserve' },
   { k: 'rest', label: 'Rest', w: 'num', optional: true, title: 'Rest before this set: seconds or m:ss' },
   { k: 'tempo', label: 'Tempo', w: 'num', optional: true, title: 'e.g. 3-1-1-0' },
@@ -37,59 +41,13 @@ const COLS = [
   { k: 'notes', label: 'Notes', optional: true },
 ];
 const OPTIONAL_LABELS = {
-  rir: 'RIR (reps in reserve)', rest: 'Rest time', tempo: 'Tempo', duration: 'Duration (timed sets, cardio)',
+  target: 'Target RPE (prescribed by the program)', rir: 'RIR (reps in reserve)', rest: 'Rest time', tempo: 'Tempo', duration: 'Duration (timed sets, cardio)',
   distance: 'Distance (carries, cardio)', notes: 'Notes per set',
 };
 
-// ---------------------------------------------------------------------------
-// DOM helpers
-
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  let value;
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'class') el.className = v;
-    else if (k === 'text') el.textContent = v;
-    else if (k === 'value') value = v;
-    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (['checked', 'selected', 'disabled', 'hidden', 'open'].includes(k)) el[k] = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
-  if (value !== undefined) el.value = value;
-  return el;
-}
-const $view = () => document.getElementById('view');
-/** replaceChildren that flattens arrays and skips null/false, like h(). */
-function fill(el, ...kids) {
-  el.replaceChildren(...kids.flat(Infinity).filter((c) => c != null && c !== false));
-}
 const str = (v) => (v == null ? '' : String(v));
 const unitLabel = () => settings.unit;
 const fmtW = (kg) => (kg == null ? '–' : `${round(fromKg(kg, settings.unit), 1)} ${settings.unit}`);
-
-function toast(msg, action) {
-  const t = document.getElementById('toast');
-  fill(t, h('span', { text: msg }), action ? h('a', { href: action.href, text: action.label, onclick: () => (t.hidden = true) }) : null);
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 5000);
-}
-
-function field(label, control, cls) {
-  return h('label', { class: 'field ' + (cls || '') }, h('span', { class: 'field-label', text: label }), control);
-}
-
-function select(options, value, onchange, attrs = {}) {
-  return h('select', { ...attrs, value, onchange: (ev) => onchange(ev.target.value) },
-    options.map((o) => (o.group
-      ? h('optgroup', { label: o.group }, o.options.map((x) => h('option', { value: x.value, text: x.label })))
-      : h('option', { value: o.value, text: o.label }))));
-}
-
-const sortByName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
-const sortByCreated = (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || sortByName(a, b);
 
 function exerciseOptions() {
   return [...state.categories].sort(sortByName).map((c) => ({
@@ -101,7 +59,10 @@ function exerciseOptions() {
 // ---------------------------------------------------------------------------
 // Router
 
-const VIEWS = { log: renderLog, history: renderHistory, progress: renderProgress, library: renderLibrary, data: renderData };
+const VIEWS = {
+  log: renderLog, history: renderHistory, progress: renderProgress,
+  rpe: () => renderRpe({ state, settings }), library: renderLibrary, data: renderData,
+};
 let currentView = 'log';
 
 function route() {
@@ -144,7 +105,10 @@ function newEntry() {
   return { key: uid(), exercise: '', variation: '', category: '', unit: settings.unit, notes: '', quick: '', quickErrors: [], sets: [] };
 }
 function newDraft(date = todayISO()) {
-  return { id: null, date, bodyweight: '', bodyweightUnit: settings.unit, notes: '', entries: [newEntry()], dirty: false, errors: [] };
+  return {
+    id: null, date, bodyweight: '', bodyweightUnit: settings.unit, notes: '', entries: [newEntry()], dirty: false, errors: [],
+    blockId: undefined, blockWeek: '', deload: false, blockManual: false, sessionRpe: '', durationMin: '',
+  };
 }
 function loadDraft() {
   try {
@@ -158,11 +122,11 @@ function touch() {
   localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
 }
 function emptySetRow() {
-  return { type: 'working', weight: '', reps: '', rpe: '', rir: '', rest: '', tempo: '', duration: '', distance: '', notes: '' };
+  return { type: 'working', weight: '', reps: '', target: '', rpe: '', rir: '', rest: '', tempo: '', duration: '', distance: '', notes: '' };
 }
 function setToRow(s) {
   return {
-    type: s.type || 'working', weight: str(s.weight), reps: str(s.reps), rpe: str(s.rpe), rir: str(s.rir),
+    type: s.type || 'working', weight: str(s.weight), reps: str(s.reps), target: str(s.targetRpe), rpe: str(s.rpe), rir: str(s.rir),
     rest: s.restSec == null ? '' : formatSeconds(s.restSec), tempo: str(s.tempo),
     duration: s.durationSec == null ? '' : formatSeconds(s.durationSec), distance: str(s.distanceM), notes: str(s.notes),
   };
@@ -175,6 +139,8 @@ function draftFromWorkout(w, asCopy = false) {
     bodyweight: asCopy ? '' : str(n.bodyweight),
     bodyweightUnit: n.bodyweightUnit || settings.unit,
     notes: asCopy ? '' : str(n.notes),
+    blockId: asCopy ? undefined : n.blockId, blockWeek: asCopy ? '' : str(n.blockWeek), deload: asCopy ? false : n.deload,
+    blockManual: !asCopy, sessionRpe: asCopy ? '' : str(n.sessionRpe), durationMin: asCopy ? '' : str(n.durationMin),
     entries: n.entries.map((e) => ({
       ...newEntry(), id: asCopy ? undefined : e.id, exercise: e.exercise, variation: e.variation, category: e.category,
       unit: e.unit, notes: asCopy ? '' : str(e.notes), sets: e.sets.map(setToRow),
@@ -183,11 +149,25 @@ function draftFromWorkout(w, asCopy = false) {
   };
 }
 
+/** Fill the draft's block, week and deload flag from its date. */
+function autoAssignBlock(d) {
+  const r = blockFor(state.blocks, d.date);
+  d.blockId = r ? r.block.id : null;
+  d.blockWeek = r ? String(r.week) : '';
+  d.deload = r ? r.deload : false;
+}
+
 function draftToNamed(d) {
   const errors = [];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) errors.push('Pick a date.');
   const bw = parseNum(d.bodyweight);
   if (Number.isNaN(bw)) errors.push(`Bodyweight "${d.bodyweight}" is not a number.`);
+  const week = parseNum(d.blockWeek);
+  if (d.blockId && (week == null || !Number.isInteger(week) || week < 1)) errors.push('Block week must be a whole number of 1 or more.');
+  const sRpe = parseNum(d.sessionRpe);
+  if (Number.isNaN(sRpe) || (sRpe != null && (sRpe < 1 || sRpe > 10))) errors.push('Session RPE must be a number between 1 and 10.');
+  const dur = parseNum(d.durationMin);
+  if (Number.isNaN(dur) || (dur != null && dur <= 0)) errors.push('Duration must be a number of minutes.');
   const entries = [];
   d.entries.forEach((e, i) => {
     const name = norm(e.exercise);
@@ -198,26 +178,34 @@ function draftToNamed(d) {
     const sets = e.sets.map((r, k) => {
       const where = `${label}, set ${k + 1}`;
       const f = {
-        weight: parseNum(r.weight), reps: parseNum(r.reps), rpe: parseNum(r.rpe), rir: parseNum(r.rir),
+        weight: parseNum(r.weight), reps: parseNum(r.reps), targetRpe: parseNum(r.target), rpe: parseNum(r.rpe), rir: parseNum(r.rir),
         restSec: parseSeconds(r.rest), durationSec: parseSeconds(r.duration), distanceM: parseNum(r.distance),
       };
-      const names = { weight: 'weight', reps: 'reps', rpe: 'RPE', rir: 'RIR', restSec: 'rest', durationSec: 'time', distanceM: 'distance' };
+      const names = { weight: 'weight', reps: 'reps', targetRpe: 'target RPE', rpe: 'RPE', rir: 'RIR', restSec: 'rest', durationSec: 'time', distanceM: 'distance' };
       for (const [fk, v] of Object.entries(f)) if (Number.isNaN(v)) errors.push(`${where}: ${names[fk]} is not a valid number.`);
       if (f.rpe != null && (f.rpe < 1 || f.rpe > 10)) errors.push(`${where}: RPE must be between 1 and 10.`);
+      if (f.targetRpe != null && (f.targetRpe < 1 || f.targetRpe > 10)) errors.push(`${where}: target RPE must be between 1 and 10.`);
       if (f.reps == null && f.durationSec == null && f.distanceM == null) errors.push(`${where}: enter the reps (or a time or distance).`);
       return { type: r.type, ...f, tempo: r.tempo, notes: r.notes };
     });
     entries.push({ id: e.id, category: e.category, exercise: name, variation: e.variation, unit: e.unit, notes: e.notes, sets });
   });
   if (!entries.length && !errors.length) errors.push('Add at least one exercise with sets.');
-  return { named: { id: d.id || undefined, date: d.date, bodyweight: bw, bodyweightUnit: d.bodyweightUnit, notes: d.notes, entries }, errors };
+  return {
+    named: {
+      id: d.id || undefined, date: d.date, bodyweight: bw, bodyweightUnit: d.bodyweightUnit, notes: d.notes,
+      blockId: d.blockId || null, blockWeek: d.blockId ? week : null, deload: !!(d.blockId && d.deload),
+      sessionRpe: sRpe, durationMin: dur, entries,
+    },
+    errors,
+  };
 }
 
 async function saveDraft() {
   const { named, errors } = draftToNamed(draft);
   draft.errors = errors;
   if (errors.length) { rerenderLog(); window.scrollTo(0, 0); return; }
-  const lib = { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations] };
+  const lib = { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations], blocks: [...state.blocks] };
   const { workout, created } = resolveNamedWorkout(named, lib);
   const existing = state.workouts.find((w) => w.id === workout.id);
   workout.createdAt = existing?.createdAt ?? Date.now();
@@ -278,6 +266,7 @@ function renderLog(arg) {
     }
   }
   const view = $view();
+  if (!draft.blockManual && (draft.blockId === undefined || (draft.blockId && !state.blocks.some((b) => b.id === draft.blockId)))) autoAssignBlock(draft);
 
   const visible = COLS.filter((c) => !c.optional || settings.columns[c.k]
     || draft.entries.some((e) => e.sets.some((s) => norm(s[c.k]) !== '')));
@@ -294,13 +283,38 @@ function renderLog(arg) {
       h('strong', { text: 'Fix these before saving:' }), h('ul', {}, draft.errors.map((e) => h('li', { text: e })))) : null,
     h('section', { class: 'card workout-meta' },
       field('Date', h('input', { type: 'date', value: draft.date, 'data-fk': 'date', required: true,
-        onchange: (ev) => { draft.date = ev.target.value; touch(); rerenderLog(); } })),
+        onchange: (ev) => { draft.date = ev.target.value; if (!draft.blockManual) autoAssignBlock(draft); touch(); rerenderLog(); } })),
       field(`Bodyweight`, h('div', { class: 'with-unit' },
         h('input', { class: 'num', inputmode: 'decimal', value: draft.bodyweight, 'data-fk': 'bw', placeholder: 'optional',
           oninput: (ev) => { draft.bodyweight = ev.target.value; touch(); } }),
         select(UNITS.map((u) => ({ value: u, label: u })), draft.bodyweightUnit, (v) => { draft.bodyweightUnit = v; touch(); }, { 'aria-label': 'Bodyweight unit' }))),
-      field('Workout notes', h('input', { value: draft.notes, 'data-fk': 'notes', placeholder: 'sleep, how it felt, …',
+      field('Workout notes', h('input', { value: draft.notes, 'data-fk': 'notes', placeholder: 'how it felt, …',
         oninput: (ev) => { draft.notes = ev.target.value; touch(); } }), 'grow'),
+      h('div', { class: 'meta-row' },
+        field('Training block', select([
+          { value: '', label: 'No block' },
+          ...[...state.blocks].sort((a, b) => b.startDate.localeCompare(a.startDate)).map((b) => ({ value: b.id, label: `${b.name} (from ${formatDate(b.startDate, { day: 'numeric', month: 'short' })})` })),
+          { value: '__new', label: '+ New block…' },
+        ], draft.blockId || '', async (v) => {
+          if (v === '__new') { await createBlockFromEditor(); return; }
+          draft.blockManual = true;
+          draft.blockId = v || null;
+          const b = state.blocks.find((x) => x.id === v);
+          if (b) {
+            const week = Math.floor((Date.parse(draft.date) - Date.parse(b.startDate)) / (7 * 86400000)) + 1;
+            draft.blockWeek = String(Math.max(1, week));
+            draft.deload = (b.deloadWeeks || []).includes(Math.max(1, week));
+          } else { draft.blockWeek = ''; draft.deload = false; }
+          touch(); rerenderLog();
+        }, { 'data-fk': 'block' })),
+        draft.blockId ? field('Week', h('input', { class: 'num tiny-num', inputmode: 'numeric', value: draft.blockWeek, 'data-fk': 'block-week',
+          oninput: (ev) => { draft.blockWeek = ev.target.value; draft.blockManual = true; touch(); } })) : null,
+        draft.blockId ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.deload, 'data-fk': 'deload',
+          onchange: (ev) => { draft.deload = ev.target.checked; draft.blockManual = true; touch(); } }), ' Deload') : null,
+        field('Session RPE', h('input', { class: 'num tiny-num', inputmode: 'decimal', value: draft.sessionRpe, 'data-fk': 'srpe', placeholder: '1–10',
+          title: 'How hard the whole workout was', oninput: (ev) => { draft.sessionRpe = ev.target.value; touch(); } })),
+        field('Duration (min)', h('input', { class: 'num tiny-num', inputmode: 'numeric', value: draft.durationMin, 'data-fk': 'duration',
+          oninput: (ev) => { draft.durationMin = ev.target.value; touch(); } }))),
       sameDay.length ? h('p', { class: 'note' }, 'You already saved a workout on this date. ',
         sameDay.map((w) => h('a', { href: `#/log/${w.id}`, text: 'Open it' }))) : null),
     h('datalist', { id: 'dl-exercises' }, [...state.exercises].sort(sortByName).map((e) => h('option', { value: e.name }))),
@@ -310,6 +324,25 @@ function renderLog(arg) {
       h('button', { text: '+ Add exercise', title: 'Ctrl+Enter', onclick: addEntry }),
       h('span', { class: 'muted small', text: 'Shortcuts: Ctrl+Enter adds an exercise, Ctrl+S saves.' })),
   );
+}
+
+async function createBlockFromEditor() {
+  const name = norm(prompt('Name of the new training block (mesocycle):', `Block ${state.blocks.length + 1}`));
+  if (!name) { rerenderLog(); return; }
+  if (findBlock(state, name)) { alert(`A block called "${name}" already exists.`); rerenderLog(); return; }
+  const weeksText = prompt('How many weeks, including the deload week? (leave empty if open-ended)', '4');
+  const weeks = parseNum(weeksText);
+  const b = {
+    id: uid(), name, startDate: weekStart(draft.date), weeks: Number.isInteger(weeks) && weeks > 0 ? weeks : null,
+    deloadWeeks: Number.isInteger(weeks) && weeks > 1 ? [weeks] : [], notes: '', createdAt: Date.now(),
+  };
+  await db.write({ put: { blocks: [b] } });
+  state.blocks.push(b);
+  draft.blockManual = false;
+  autoAssignBlock(draft);
+  touch();
+  toast(`Created ${name}, starting ${formatDate(b.startDate)}. Edit it under Library.`);
+  rerenderLog();
 }
 
 function addEntry() {
@@ -328,7 +361,7 @@ function applyQuick(e) {
   e.quickErrors = res.errors;
   if (!res.errors.length && res.sets.length) {
     if (res.unit && !e.sets.length) e.unit = res.unit;
-    for (const s of res.sets) e.sets.push({ ...emptySetRow(), type: s.type, weight: str(s.weight), reps: str(s.reps), rpe: str(s.rpe) });
+    for (const s of res.sets) e.sets.push({ ...emptySetRow(), type: s.type, weight: str(s.weight), reps: str(s.reps), target: str(s.targetRpe), rpe: str(s.rpe) });
     e.quick = '';
   }
   touch();
@@ -442,6 +475,8 @@ function quickHelp() {
         ['4x5@8', '4 sets of 5, all RPE 8, same weight as the previous set'],
         ['60kg 3x10 @ 8; 50 2x12', 'A unit sets the exercise unit; ";" or a new line also separates groups'],
         ['w 40 2x5, t 100 1x3@8, b 90 3x5', 'Prefixes set the type: w warm-up, t top, b back-off, d drop, a AMRAP'],
+        ['90 4x5@8>7,7,8,8', 'Prescribed RPE 8 (target), felt 7, 7, 8, 8'],
+        ['90 4x5@8>', 'Only the prescribed RPE; type the actual RPEs into the table'],
         ['bw 3x8@9', 'Bodyweight exercise (weight 0; log added weight as the weight)']]
         .map(([a, b]) => h('tr', {}, h('td', {}, h('code', { text: a })), h('td', { text: b }))))),
     h('p', { class: 'muted', text: 'Use a dot for decimals (RPE 7.5). You can edit every set in the table afterwards.' }));
@@ -477,6 +512,9 @@ function renderHistory() {
     list.slice(0, historyLimit).map((w) => h('article', { class: 'card workout' },
       h('header', {},
         h('h2', { text: formatDate(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) }),
+        w.blockId ? h('span', { class: 'chip', text: `${state.blocks.find((b) => b.id === w.blockId)?.name ?? 'Block'} · week ${w.blockWeek ?? '?'}${w.deload ? ' · deload' : ''}` }) : null,
+        w.sessionRpe != null ? h('span', { class: 'chip', text: `Session RPE ${w.sessionRpe}` }) : null,
+        w.durationMin != null ? h('span', { class: 'chip', text: `${w.durationMin} min` }) : null,
         w.bodyweight != null ? h('span', { class: 'chip', text: `BW ${w.bodyweight} ${w.bodyweightUnit}` }) : null,
         h('div', { class: 'actions' },
           h('a', { class: 'button small', href: `#/log/${w.id}`, text: 'Edit' }),
@@ -510,16 +548,6 @@ function renderHistory() {
 // Progress
 
 const prog = { range: 'all', exerciseId: null, variation: 'all', metric: 'e1rm', tables: {} };
-const SERIES_VARS = Array.from({ length: 8 }, (_, i) => `var(--series-${i + 1})`);
-const OTHER_COLOR = 'var(--series-other)';
-
-function rangeFrom(range) {
-  if (range === 'all') return null;
-  const d = new Date();
-  d.setMonth(d.getMonth() - Number(range));
-  return d.toISOString().slice(0, 10);
-}
-
 function renderProgress() {
   const view = $view();
   const rows = flattenRows(state);
@@ -649,18 +677,6 @@ function chartSubtitle(metric) {
   }[metric];
 }
 
-function tile(label, value, sub) {
-  return h('div', { class: 'tile' }, h('div', { class: 'tile-label', text: label }), h('div', { class: 'tile-value', text: value }), sub ? h('div', { class: 'tile-sub', text: sub }) : null);
-}
-
-function seriesTable(series, fmt) {
-  const dates = [...new Set(series.flatMap((s) => s.points.map((p) => p.date)))].sort().reverse();
-  const maps = series.map((s) => new Map(s.points.map((p) => [p.date, p.value])));
-  return h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
-    h('thead', {}, h('tr', {}, h('th', { text: 'Date' }), series.map((s) => h('th', { class: 'r', text: s.name })))),
-    h('tbody', {}, dates.map((d) => h('tr', {}, h('td', { text: formatDate(d) }), maps.map((m) => h('td', { class: 'r', text: m.has(d) ? fmt(m.get(d)) : '–' })))))));
-}
-
 function weeklyTable(weeks, series) {
   return h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
     h('thead', {}, h('tr', {}, h('th', { text: 'Week of' }), series.map((s) => h('th', { class: 'r', text: s.name })), h('th', { class: 'r', text: 'Total' }))),
@@ -683,7 +699,7 @@ function repMaxTable(rows, showVariation) {
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (currentView === 'progress') renderProgress(); }, 150);
+  resizeTimer = setTimeout(() => { if (currentView === 'progress' || currentView === 'rpe') VIEWS[currentView](); }, 150);
 });
 
 // ---------------------------------------------------------------------------
@@ -773,6 +789,77 @@ async function addNamed(store, obj, exists) {
   renderLibrary();
 }
 
+function blocksCard() {
+  const blocks = [...state.blocks].sort((a, b) => b.startDate.localeCompare(a.startDate));
+  const counts = new Map();
+  state.workouts.forEach((w) => w.blockId && counts.set(w.blockId, (counts.get(w.blockId) || 0) + 1));
+  const msg = h('p', { class: 'error', role: 'status' });
+  return h('section', { class: 'card' },
+    h('header', { class: 'card-head' },
+      h('h2', { text: 'Training blocks' }),
+      h('button', { class: 'small', text: '+ Block', onclick: async () => {
+        const last = blocks[0];
+        const start = last && last.weeks ? addDays(last.startDate, last.weeks * 7) : weekStart(todayISO());
+        const b = { id: uid(), name: `Block ${state.blocks.length + 1}`, startDate: start, weeks: 4, deloadWeeks: [4], notes: '', createdAt: Date.now() };
+        await commit({ put: { blocks: [b] } });
+        await reassignWorkouts(b.id);
+        renderLibrary();
+      } })),
+    h('p', { class: 'muted small', text: 'A block (mesocycle) runs from its start date for its number of weeks. Workouts in that time get the block and week number automatically; deload weeks are flagged. Saving a block re-numbers the workouts that fall into it.' }),
+    blocks.length ? h('table', { class: 'lib blocks' },
+      h('thead', {}, h('tr', {}, ['Name', 'Starts (Monday)', 'Weeks', 'Deload week(s)', 'Notes', 'Workouts', ''].map((t) => h('th', { text: t })))),
+      h('tbody', {}, blocks.map((b) => {
+        const inp = {
+          name: h('input', { value: b.name, 'aria-label': 'Block name' }),
+          start: h('input', { type: 'date', value: b.startDate, 'aria-label': 'Start date' }),
+          weeks: h('input', { class: 'num tiny-num', value: b.weeks ?? '', placeholder: 'open', 'aria-label': 'Weeks' }),
+          deload: h('input', { class: 'num', value: (b.deloadWeeks || []).join(', '), placeholder: 'e.g. 4', 'aria-label': 'Deload weeks' }),
+          notes: h('input', { value: b.notes || '', placeholder: 'goal, focus, …', 'aria-label': 'Notes' }),
+        };
+        return h('tr', {},
+          h('td', {}, inp.name), h('td', {}, inp.start), h('td', {}, inp.weeks), h('td', {}, inp.deload), h('td', {}, inp.notes),
+          h('td', { class: 'r', text: String(counts.get(b.id) || 0) }),
+          h('td', { class: 'r nowrap' },
+            h('button', { class: 'small', text: 'Save', onclick: async () => {
+              const name = norm(inp.name.value);
+              const weeks = parseNum(inp.weeks.value);
+              const deloadWeeks = parseIntList(inp.deload.value);
+              const other = findBlock(state, name);
+              const problem = !name ? 'Give the block a name.'
+                : other && other.id !== b.id ? `There is already a block called "${name}".`
+                  : !/^\d{4}-\d{2}-\d{2}$/.test(inp.start.value) ? 'Pick a start date.'
+                    : Number.isNaN(weeks) || (weeks != null && (!Number.isInteger(weeks) || weeks < 1)) ? 'Weeks must be a whole number (or empty for open-ended).'
+                      : deloadWeeks == null ? 'Deload weeks: list week numbers separated by commas.' : null;
+              if (problem) { msg.textContent = problem; return; }
+              await commit({ put: { blocks: [{ ...b, name, startDate: inp.start.value, weeks, deloadWeeks, notes: norm(inp.notes.value) }] } });
+              const n = await reassignWorkouts(b.id);
+              toast(`Saved ${name}.${n ? ` ${n} workout${n === 1 ? '' : 's'} re-numbered.` : ''}`);
+              renderLibrary();
+            } }),
+            h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
+              const n = counts.get(b.id) || 0;
+              if (!confirm(`Delete ${b.name}?${n ? ` Its ${n} workouts stay, without a block.` : ''}`)) return;
+              const workouts = state.workouts.filter((w) => w.blockId === b.id).map((w) => ({ ...w, blockId: null, blockWeek: null, deload: false }));
+              await commit({ put: { workouts }, del: { blocks: [b.id] } });
+              renderLibrary();
+            } })));
+      }))) : h('p', { class: 'empty', text: 'No blocks yet. Add one here or from the block menu when logging.' }),
+    msg);
+}
+
+/** Re-derive block, week and deload for workouts in or falling into a block. Returns how many changed. */
+async function reassignWorkouts(blockId) {
+  const changed = [];
+  for (const w of state.workouts) {
+    const r = blockFor(state.blocks, w.date);
+    if (w.blockId !== blockId && r?.block.id !== blockId) continue;
+    const next = { blockId: r ? r.block.id : null, blockWeek: r ? r.week : null, deload: r ? r.deload : false };
+    if (next.blockId !== w.blockId || next.blockWeek !== w.blockWeek || next.deload !== !!w.deload) changed.push({ ...w, ...next });
+  }
+  if (changed.length) await commit({ put: { workouts: changed } });
+  return changed.length;
+}
+
 function renderLibrary() {
   const view = $view();
   const use = usage();
@@ -780,6 +867,8 @@ function renderLibrary() {
   fill(view,
     h('div', { class: 'view-head' }, h('h1', { text: 'Library' }),
       h('div', { class: 'actions' }, h('button', { text: '+ Category', onclick: () => addNamed('categories', {}, (n) => findCategory(state, n)) }))),
+    blocksCard(),
+    h('h2', { class: 'section-title', text: 'Exercises' }),
     h('p', { class: 'muted', text: 'Exercises belong to a category; variations (seated, dumbbell, pause, …) belong to an exercise. New ones are also created automatically when you log them. Renaming something to a name that already exists merges the two.' }),
     !cats.length ? h('p', { class: 'empty', text: 'Nothing here yet.' }) : null,
     cats.map((c) => {
@@ -838,13 +927,16 @@ function exportCSV() {
 
 async function importNamed(named, mode) {
   const lib = mode === 'replace'
-    ? { categories: [], exercises: [], variations: [] }
-    : { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations] };
+    ? { categories: [], exercises: [], variations: [], blocks: [] }
+    : { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations], blocks: [...state.blocks] };
+  const knownBlocks = new Set(lib.blocks.map((b) => b.id));
   const workouts = named.map((n) => {
     const { workout } = resolveNamedWorkout(n, lib);
     workout.createdAt = Date.now();
     return workout;
   });
+  // Blocks that only exist in the file: work out start, length and deload weeks from its workouts.
+  lib.blocks = lib.blocks.map((b) => (knownBlocks.has(b.id) ? b : inferBlockShape(b, workouts)));
   const existing = new Set(state.workouts.map((w) => w.id));
   const replaced = mode === 'replace' ? 0 : workouts.filter((w) => existing.has(w.id)).length;
   await db.write({ clear: mode === 'replace' ? db.STORES : [], put: { ...lib, workouts } });
@@ -873,7 +965,7 @@ async function deleteAll(demoOnly = false) {
     if (answer !== 'DELETE') return;
   }
   await db.write({ clear: db.STORES });
-  Object.assign(state, { categories: [], exercises: [], variations: [], workouts: [] });
+  Object.assign(state, { categories: [], exercises: [], variations: [], blocks: [], workouts: [] });
   settings.demo = false;
   settings.lastExport = null;
   saveSettings();
@@ -950,7 +1042,7 @@ async function renderData() {
         settings.demo = true; saveSettings();
         toast('Loaded 16 weeks of made-up workouts.');
         location.hash = '#/progress';
-      } }), ' ', h('span', { class: 'muted', text: 'Sixteen weeks of made-up workouts to try the app.' })) : null,
+      } }), ' ', h('span', { class: 'muted', text: 'Sixteen weeks (four mesocycles) of made-up workouts to try the app.' })) : null,
       h('button', { class: 'danger', text: 'Delete all data', disabled: !state.workouts.length && !state.exercises.length, onclick: () => deleteAll(false) })),
   );
 }
@@ -968,8 +1060,14 @@ ohp.groupby("date").e1rm_kg.max().plot()
 ohp.fillna({"variation": "Standard"}).pivot_table(
     index="date", columns="variation", values="e1rm_kg", aggfunc="max").plot(marker="o")
 
-# Weekly working sets per category
-work.groupby([pd.Grouper(key="date", freq="W-MON"), "category"]).size().unstack(fill_value=0)
+# RPE vs prescription, per block and week of the block
+work.pivot_table(index="block_week", columns="block", values="rpe_vs_target", aggfunc="mean")
+
+# Fatigue within a workout: average RPE by working set number, per exercise
+work.groupby(["exercise", "working_set_no"]).rpe.mean().unstack()
+
+# Harder/easier than expected per session (positive = harder)
+work.groupby("date").rpe_vs_expected.mean().rolling(3).mean().plot()
 
 # Columns:
 # ${CSV_COLUMNS.join(', ')}`;

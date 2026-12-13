@@ -2,8 +2,8 @@
 // into memory on start and writes each change straight through.
 
 const DB_NAME = 'exercise-tracker';
-const DB_VERSION = 1;
-export const STORES = ['categories', 'exercises', 'variations', 'workouts'];
+const DB_VERSION = 2; // 2: added blocks
+export const STORES = ['categories', 'exercises', 'variations', 'blocks', 'workouts'];
 
 let dbPromise = null;
 

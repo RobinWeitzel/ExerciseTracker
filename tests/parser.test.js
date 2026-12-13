@@ -62,3 +62,15 @@ test('garbage and out-of-range RPE are reported', () => {
   assert.match(parseQuick('3x5 hello').errors[0], /hello/);
   assert.match(parseQuick('3x5@12').errors[0], /outside 1–10/);
 });
+
+test('target RPE with ">"', () => {
+  const r = parseQuick('100 1x3@8>7, 90 4x5@7>7,7,8,8');
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.sets.map((s) => [s.targetRpe, s.rpe]), [[8, 7], [7, 7], [7, 7], [7, 8], [7, 8]]);
+});
+
+test('target only, and per-set targets', () => {
+  assert.deepEqual(parseQuick('3x5@8>').sets.map((s) => [s.targetRpe, s.rpe]), [[8, null], [8, null], [8, null]]);
+  assert.deepEqual(parseQuick('2x5@7,8>7.5,9').sets.map((s) => [s.targetRpe, s.rpe]), [[7, 7.5], [8, 9]]);
+  assert.match(parseQuick('3x5@7,8>8').errors[0], /target RPE/);
+});

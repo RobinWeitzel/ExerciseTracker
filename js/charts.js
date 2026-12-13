@@ -78,6 +78,7 @@ function tooltip(container) {
         const k = h('span', r.box ? 'tip-key box' : 'tip-key');
         k.style.background = r.color;
         line.append(h('strong', null, r.value), k, h('span', 'tip-name', r.name));
+        if (r.n != null) line.append(h('span', 'tip-n', `${r.n} set${r.n === 1 ? '' : 's'}`));
         tip.appendChild(line);
       }
       tip.hidden = false;
@@ -104,9 +105,14 @@ function legend(series, box) {
   return lg;
 }
 
+function drawRef(svg, ref, x1, x2, y) {
+  s('line', { x1, x2, y1: y, y2: y, class: 'ref-line' }, svg);
+  s('text', { x: x2 - 4, y: y - 5, class: 'ref-label', 'text-anchor': 'end' }, svg).textContent = ref.label;
+}
+
 /**
- * series: [{ name, color, points: [{date, value}] }]
- * opts: { zero, format(v) -> string, height }
+ * series: [{ name, color, points: [{date, value, n?}] }]
+ * opts: { zero, format(v), tickFormat(v), height, refLine: {value, label} }
  */
 export function lineChart(container, series, opts = {}) {
   const fmt = opts.format || formatTick;
@@ -123,7 +129,9 @@ export function lineChart(container, series, opts = {}) {
   let xLo = Math.min(...all.map((p) => toMs(p.date)));
   let xHi = Math.max(...all.map((p) => toMs(p.date)));
   if (xHi - xLo < 7 * DAY) { xLo -= 3 * DAY; xHi += 3 * DAY; }
-  const yd = niceDomain(Math.min(...all.map((p) => p.value)), Math.max(...all.map((p) => p.value)), opts.zero);
+  const ref = opts.refLine;
+  const vals = all.map((p) => p.value).concat(ref ? [ref.value] : []);
+  const yd = niceDomain(Math.min(...vals), Math.max(...vals), opts.zero);
 
   const endLabels = series.length <= 4;
   const longest = Math.max(...series.map((sr) => fmt(Math.max(...sr.points.map((p) => p.value))).length + (series.length > 1 ? sr.name.length + 1 : 0)));
@@ -143,6 +151,7 @@ export function lineChart(container, series, opts = {}) {
     s('text', { x: X(t.ms), y: height - 8, class: 'tick', 'text-anchor': 'middle' }, grid).textContent = t.label;
   }
 
+  if (ref) drawRef(svg, ref, m.left, m.left + pw, Y(ref.value));
   for (const sr of series) {
     const pts = sr.points.map((p) => [X(toMs(p.date)), Y(p.value)]);
     s('path', { d: 'M' + pts.map((p) => p.join(',')).join('L'), class: 'line', style: `stroke:${sr.color}` }, svg);
@@ -187,7 +196,8 @@ export function lineChart(container, series, opts = {}) {
         s('circle', { cx: x, cy: Y(v), r: 5.5, class: 'dot hover', style: `fill:${sr.color}` }, hover);
         yMid += Y(v); n++;
       }
-      rows.push({ name: sr.name, color: sr.color, value: v == null ? '–' : fmt(v) });
+      const pt = v == null ? null : sr.points.find((p) => p.date === date);
+      rows.push({ name: sr.name, color: sr.color, value: v == null ? '–' : fmt(v), n: pt?.n });
     });
     tip.show(rows, fmtDay(toMs(date)), x, n ? yMid / n : m.top + ph / 2);
   };
@@ -209,15 +219,19 @@ export function lineChart(container, series, opts = {}) {
 }
 
 /**
- * Stacked columns, one per week.
- * series: [{ name, color, values: Map(week -> number) }], weeks: [YYYY-MM-DD]
+ * Stacked columns. By default one column per week (keys are YYYY-MM-DD Mondays);
+ * opts.xLabel / opts.tipTitle format other keys.
+ * series: [{ name, color, values: Map(key -> number) }]
  */
 export function stackedColumns(container, weeks, series, opts = {}) {
   const height = opts.height || 260;
   container.replaceChildren();
   container.classList.add('chart');
   if (!weeks.length || !series.length) { container.appendChild(h('p', 'empty', 'No data for this selection.')); return; }
-  container.appendChild(legend(series, true));
+  if (series.length >= 2) container.appendChild(legend(series, true));
+  const dayLabel = (w, year) => new Date(w + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: year ? 'numeric' : undefined, timeZone: 'UTC' });
+  const xLabel = opts.xLabel || ((w) => dayLabel(w, false));
+  const tipTitle = opts.tipTitle || ((w) => `Week of ${dayLabel(w, true)}`);
 
   const width = Math.max(320, container.clientWidth || 640);
   const m = { top: 12, right: 16, bottom: 28, left: 52 };
@@ -237,8 +251,7 @@ export function stackedColumns(container, weeks, series, opts = {}) {
   const labelEvery = Math.ceil(weeks.length / Math.max(1, Math.floor(pw / 70)));
   weeks.forEach((w, i) => {
     if (i % labelEvery) return;
-    s('text', { x: m.left + band * (i + 0.5), y: height - 8, class: 'tick', 'text-anchor': 'middle' }, svg).textContent =
-      new Date(w + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    s('text', { x: m.left + band * (i + 0.5), y: height - 8, class: 'tick', 'text-anchor': 'middle' }, svg).textContent = xLabel(w);
   });
 
   container.appendChild(svg);
@@ -258,11 +271,9 @@ export function stackedColumns(container, weeks, series, opts = {}) {
       const hit = s('rect', { x: m.left + band * i, y: y1 - 1, width: band, height: hgt + 2, fill: 'transparent', tabindex: 0 }, svg);
       const show = () => {
         p.classList.add('active');
-        const wk = new Date(w + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-        tip.show([
-          { name: seg.sr.name, color: seg.sr.color, value: String(seg.v), box: true },
-          { name: 'All categories', color: 'transparent', value: String(totals[i]) },
-        ], `Week of ${wk}`, x + bw / 2, (y0 + y1) / 2);
+        const rows = [{ name: seg.sr.name, color: seg.sr.color, value: String(seg.v), box: true }];
+        if (series.length > 1) rows.push({ name: opts.totalLabel || 'Total', color: 'transparent', value: String(totals[i]) });
+        tip.show(rows, tipTitle(w), x + bw / 2, (y0 + y1) / 2);
       };
       const hide = () => { p.classList.remove('active'); tip.hide(); };
       hit.addEventListener('pointerenter', show);
@@ -270,5 +281,88 @@ export function stackedColumns(container, weeks, series, opts = {}) {
       hit.addEventListener('focus', show);
       hit.addEventListener('blur', hide);
     });
+  });
+}
+
+/**
+ * Lines over ordered categories (set number, week of a block, ...).
+ * categories: [{ key, label, title? }]
+ * series: [{ name, color, values: Map(key -> {value, n?}) }]
+ * opts: { zero, format(v), refLine: {value, label}, height, label }
+ */
+export function categoryLine(container, categories, series, opts = {}) {
+  const fmt = opts.format || formatTick;
+  const height = opts.height || 260;
+  container.replaceChildren();
+  container.classList.add('chart');
+  series = series.filter((sr) => sr.values.size);
+  if (!series.length || !categories.length) { container.appendChild(h('p', 'empty', opts.empty || 'No data for this selection.')); return; }
+  if (series.length >= 2) container.appendChild(legend(series, false));
+
+  const width = Math.max(320, container.clientWidth || 640);
+  const ref = opts.refLine;
+  const vals = series.flatMap((sr) => [...sr.values.values()].map((p) => p.value)).concat(ref ? [ref.value] : []);
+  const yd = niceDomain(Math.min(...vals), Math.max(...vals), opts.zero);
+  const m = { top: 12, right: 16, bottom: 28, left: 52 };
+  const pw = width - m.left - m.right;
+  const ph = height - m.top - m.bottom;
+  const band = pw / categories.length;
+  const X = (i) => m.left + band * (i + 0.5);
+  const Y = (v) => m.top + ph - ((v - yd.lo) / (yd.hi - yd.lo)) * ph;
+
+  const svg = s('svg', { width, height, viewBox: `0 0 ${width} ${height}`, role: 'img', tabindex: 0, 'aria-label': opts.label || 'Line chart' });
+  for (const t of yd.ticks) {
+    s('line', { x1: m.left, x2: m.left + pw, y1: Y(t), y2: Y(t), class: t === yd.lo ? 'axis' : 'gridline' }, svg);
+    s('text', { x: m.left - 8, y: Y(t), class: 'tick', 'text-anchor': 'end', 'dominant-baseline': 'middle' }, svg).textContent = formatTick(t);
+  }
+  const labelEvery = Math.ceil(categories.length / Math.max(1, Math.floor(pw / 60)));
+  categories.forEach((c, i) => {
+    if (i % labelEvery) return;
+    s('text', { x: X(i), y: height - 8, class: 'tick', 'text-anchor': 'middle' }, svg).textContent = c.label;
+  });
+  if (ref) drawRef(svg, ref, m.left, m.left + pw, Y(ref.value));
+  for (const sr of series) {
+    let d = '';
+    let prev = false;
+    categories.forEach((c, i) => {
+      const p = sr.values.get(c.key);
+      if (!p) { prev = false; return; }
+      d += `${prev ? 'L' : 'M'}${X(i)},${Y(p.value)}`;
+      prev = true;
+    });
+    s('path', { d, class: 'line', style: `stroke:${sr.color}` }, svg);
+    categories.forEach((c, i) => {
+      const p = sr.values.get(c.key);
+      if (p) s('circle', { cx: X(i), cy: Y(p.value), r: 4, class: 'dot', style: `fill:${sr.color}` }, svg);
+    });
+  }
+  const cross = s('line', { y1: m.top, y2: m.top + ph, class: 'crosshair', visibility: 'hidden' }, svg);
+  const overlay = s('rect', { x: m.left, y: m.top, width: pw, height: ph, fill: 'transparent' }, svg);
+  container.appendChild(svg);
+  const tip = tooltip(container);
+  let cur = -1;
+  const show = (i) => {
+    cur = i;
+    const c = categories[i];
+    cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i)); cross.setAttribute('visibility', 'visible');
+    const ys = [];
+    const rows = series.map((sr) => {
+      const p = sr.values.get(c.key);
+      if (p) ys.push(Y(p.value));
+      return { name: sr.name, color: sr.color, value: p ? fmt(p.value) : '–', n: p?.n };
+    });
+    tip.show(rows, c.title || c.label, X(i), ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : m.top + ph / 2);
+  };
+  const hide = () => { cross.setAttribute('visibility', 'hidden'); tip.hide(); };
+  overlay.addEventListener('pointermove', (ev) => {
+    const rect = svg.getBoundingClientRect();
+    show(Math.max(0, Math.min(categories.length - 1, Math.floor((ev.clientX - rect.left - m.left) / band))));
+  });
+  overlay.addEventListener('pointerleave', hide);
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowRight') { show(Math.min(categories.length - 1, cur + 1)); ev.preventDefault(); }
+    if (ev.key === 'ArrowLeft') { show(Math.max(0, cur < 0 ? categories.length - 1 : cur - 1)); ev.preventDefault(); }
+    if (ev.key === 'Escape') hide();
   });
 }
