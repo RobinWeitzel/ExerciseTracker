@@ -3,7 +3,7 @@
 import { flattenRows, formatDate, fromKg, round, addDays } from './model.js';
 import {
   rpeSummary, targetCalibration, deviationByExercise, perSession, fatigueCurve, rpeDrift, orderEffect,
-  loadOptions, rpeAtLoad, weightAtRpe, WAVE_METRICS, blockWave, blockSummary, rpeDistribution,
+  loadOptions, chooseLoad, rpeAtLoad, weightAtRpe, WAVE_METRICS, blockWave, blockSummary, rpeDistribution,
   weeklySetsByCategory, weeklySessionLoad, withRpe, MIN_N, HARD_SET_RPE,
 } from './analysis.js';
 import { lineChart, categoryLine, stackedColumns } from './charts.js';
@@ -71,14 +71,16 @@ export function renderRpe({ state, settings }) {
   // ---- over time
   const expected = [{ name: 'RPE vs expected', color: SERIES_VARS[0], points: perSession(withRpe(sel).filter((r) => r.rpeVsExpected != null), (r) => r.rpeVsExpected) }];
   const loads = exercise ? loadOptions(sel) : [];
-  if (exercise && loads.length && !loads.some((l) => l.key === rf.load)) rf.load = loads[0].key;
+  // The choice is kept per page, not per exercise: reset it when this exercise doesn't offer it
+  // (otherwise switching to e.g. Plank, which has no repeated weight × reps, crashed the page).
+  if (exercise) rf.load = chooseLoad(loads, rf.load);
   const repOptions = [...new Set(withRpe(sel).filter((r) => r.weightKg > 0 && r.reps).map((r) => r.reps))].sort((a, b) => a - b);
   if (repOptions.length && !repOptions.includes(rf.reps)) rf.reps = repOptions.includes(5) ? 5 : repOptions[0];
   let loadSeries = [];
   let loadFmt = one;
   if (exercise) {
-    if (rf.loadMode === 'rpeAtLoad' && rf.load) {
-      const l = loads.find((x) => x.key === rf.load);
+    const l = loads.find((x) => x.key === rf.load);
+    if (rf.loadMode === 'rpeAtLoad' && l) {
       loadSeries = [{ name: `RPE at ${fmtW(l.weightKg)} × ${l.reps}`, color: SERIES_VARS[0], points: rpeAtLoad(sel, l.weightKg, l.reps) }];
     } else if (rf.loadMode === 'weightAtRpe') {
       loadFmt = (v) => `${round(v, 1)} ${unit}`;
@@ -143,7 +145,7 @@ export function renderRpe({ state, settings }) {
         sum.nPlanned ? `${pct(sum.onTarget)} within ±0.5 · ${pct(sum.over)} harder · ${pct(sum.under)} easier` : 'No target RPEs logged'),
       tile('Hard sets per week', sum.hardSetsPerWeek == null ? '–' : String(round(sum.hardSetsPerWeek, 1)), `working sets at RPE ${HARD_SET_RPE} or more`),
       tile('Compared with expected', sum.nExpected ? signed(sum.avgVsExpected) : '–',
-        sum.nExpected ? 'positive: felt harder than his recent best predicts' : 'Needs 2+ earlier sessions of the same exercise')),
+        sum.nExpected ? 'positive: felt harder than your recent best predicts' : 'Needs 2+ earlier sessions of the same exercise')),
 
     h('section', { class: 'card', id: 'rpe-planned' },
       h('h2', { text: `Planned vs actual: ${subject}` }),
@@ -188,7 +190,7 @@ export function renderRpe({ state, settings }) {
     h('section', { class: 'card', id: 'rpe-readiness' },
       h('h2', { text: `Strength and readiness from RPE: ${subject}` }),
       h('h3', { text: 'Harder or easier than expected' }),
-      h('p', { class: 'muted small', text: 'For each set, the expected RPE comes from the weight, the reps and his best estimated 1RM on that exercise and variation in the previous 6 weeks (deload weeks left out). Above the line: harder than his recent best form predicts (fatigue; several in a row suggest a deload). Below: easier, he is getting stronger.' }),
+      h('p', { class: 'muted small', text: 'For each set, the expected RPE comes from the weight, the reps and your best estimated 1RM on that exercise and variation in the previous 6 weeks (deload weeks left out). Above the line: harder than your recent best form predicts (fatigue; several in a row suggest a deload). Below: easier, you are getting stronger.' }),
       box('expected'),
       tableToggle('expected', () => seriesTable(expected, signed)),
       h('h3', { text: 'Fixed weight or fixed RPE' }),
@@ -199,7 +201,7 @@ export function renderRpe({ state, settings }) {
             ? field('Weight × reps', loads.length ? select(loads.map((l) => ({ value: l.key, label: `${fmtW(l.weightKg)} × ${l.reps} (${l.sessions} sessions)` })), rf.load, (v) => { rf.load = v; rerender(); }) : h('span', { class: 'muted', text: 'No weight × reps done in 2+ sessions.' }))
             : [field('Reps', select(repOptions.map((r) => ({ value: String(r), label: String(r) })), String(rf.reps), (v) => { rf.reps = Number(v); rerender(); })),
               field('RPE at most', select([6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => ({ value: String(r), label: String(r) })), String(rf.maxRpe), (v) => { rf.maxRpe = Number(v); rerender(); }))]),
-        h('p', { class: 'muted small', text: rf.loadMode === 'rpeAtLoad' ? 'If the same weight feels easier over time, he got stronger, without relying on a 1RM formula.' : 'The heaviest set for that many reps that stayed at or below the RPE.' }),
+        h('p', { class: 'muted small', text: rf.loadMode === 'rpeAtLoad' ? 'If the same weight feels easier over time, you got stronger, without relying on a 1RM formula.' : 'The heaviest set for that many reps that stayed at or below the RPE.' }),
         box('load'))
         : h('p', { class: 'empty', text: 'Pick an exercise above to see this.' })),
 
@@ -245,7 +247,7 @@ export function renderRpe({ state, settings }) {
   categoryLine(boxes.curve, curveCats, curveSeries, { format: one, empty: 'Not enough sets yet.', label: 'RPE by set number' });
   lineChart(boxes.drift, drift, { format: signed, refLine: { value: 0, label: 'No drift' }, height: 260, label: 'RPE drift per workout' });
   lineChart(boxes.expected, expected, { format: signed, refLine: { value: 0, label: 'As expected' }, label: 'RPE compared with expected per workout' });
-  if (boxes.load) lineChart(boxes.load, loadSeries, { format: loadFmt, label: 'RPE at a fixed weight' });
+  if (boxes.load) lineChart(boxes.load, loadSeries, { format: loadFmt, label: rf.loadMode === 'rpeAtLoad' ? 'RPE at a fixed weight' : 'Weight at a fixed RPE' });
   categoryLine(boxes.wave, waveCats, waveSeries, {
     format: waveFmt, zero: !!waveMetric.zero, refLine: waveMetric.signed ? { value: 0, label: rf.wave === 'deviation' ? 'As prescribed' : 'As expected' } : null,
     empty: 'No workouts belong to a training block in this selection.', label: 'Metric per week of each block',

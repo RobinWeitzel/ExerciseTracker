@@ -9,8 +9,10 @@ Workouts are typed in from a training notebook, kept in the browser's own databa
 On the first visit the app asks whether to **load demo data** (a made-up year of training:
 12 mesocycles rotating hypertrophy, strength and peaking blocks with deloads, 4 workouts a
 week, 14 exercises, prescribed and actual RPE on every set, a holiday and a sick week) or to
-**start clean**. *Data → Reset* (or *Remove demo data* in the banner) deletes everything in
-the browser and shows that choice again.
+**start clean**. *Remove demo data* (in the banner or under *Data*) removes only the demo
+workouts and the demo blocks and exercises your own workouts don't use, so workouts logged
+on top of the demo stay. *Data → Reset* deletes everything in the browser and shows the
+welcome choice again.
 
 - **Log**: pick the date (the training block, week and deload flag fill in from it), add
   exercises and type the sets. The quick-entry box understands
@@ -99,7 +101,7 @@ otherwise 10 − RPE): `weight × (1 + (reps + RIR) / 30)`.
 variation in the 6 weeks before that day, leaving out deload weeks (at least two earlier
 sessions needed). Inverting Epley gives how many reps were possible at that weight; the reps
 done subtracted from that is the expected RIR, and `10 − RIR` the expected RPE. The best
-session (not the average) is used because an average lags behind while he gets stronger and
+session (not the average) is used because an average lags behind while you get stronger and
 is pulled down by deloads. Treat `rpe_vs_expected` as a relative signal: a run of positive
 workouts means more fatigue than usual.
 
@@ -120,6 +122,8 @@ work.pivot_table(index="block_week", columns="block", values="rpe_vs_target", ag
 
 A CSV from somewhere else also imports, as long as it has at least `date` and `exercise`
 columns (plus whichever set columns it has). Rows are grouped into workouts by date.
+Units may be written `kg` or `lb` (also `lbs`, `pounds`, any case); a date that doesn't exist
+or an unknown unit stops the import with the line number.
 
 ## On a phone
 
@@ -151,14 +155,31 @@ The site is plain HTML, CSS and JavaScript modules with no build step.
 
 ```sh
 npm start        # serves the folder on http://localhost:8000 (needs Python 3)
-npm test         # unit tests for the parser, CSV round trip and calculations (Node 20+)
+npm test         # unit tests for the parser, CSV round trip, calculations and offline cache (Node 22+)
 ```
 
-Code layout: `js/model.js` (data shapes, e1RM, CSV rows), `js/parser.js` (quick entry),
-`js/csv.js`, `js/analysis.js`, `js/charts.js` (SVG charts), `js/db.js` (IndexedDB),
-`js/app.js` (welcome, log, history, progress, library, data), `js/rpe.js` (the RPE page), `js/ui.js`
-(DOM helpers and dialogs), `js/demo.js` (made-up demo data), `sw.js` (offline cache of the
-app files; bump `CACHE` when adding files), `manifest.webmanifest` and `icons/` (install).
+The tests also run on GitHub on every push and pull request (`.github/workflows/test.yml`).
+
+Code layout:
+
+| File | What it does |
+|---|---|
+| `js/app.js` | entry point: the router between pages, start-up |
+| `js/store.js` | shared state (data, settings), `route()` for re-rendering, small helpers |
+| `js/log.js` | the Log page: workout editor, the unsaved draft |
+| `js/history.js`, `js/progress.js`, `js/rpe.js`, `js/library.js` | one page each |
+| `js/data.js` | the Data page: CSV export/import, settings, demo data, reset; the top banner |
+| `js/welcome.js` | the first-visit choice between demo data and a clean start |
+| `js/model.js` | data shapes, e1RM, CSV rows, blocks, demo-data bookkeeping (no DOM) |
+| `js/parser.js`, `js/csv.js`, `js/analysis.js` | quick entry, CSV reading/writing, statistics (no DOM) |
+| `js/charts.js`, `js/ui.js` | SVG charts; DOM helpers and dialogs |
+| `js/db.js` | IndexedDB, with an in-memory fallback |
+| `js/demo.js` | made-up demo data |
+| `sw.js` | offline cache of the app files: list new files in `FILES` and bump `CACHE` (a test checks) |
+| `manifest.webmanifest`, `icons/` | install as an app |
+
+Pages only import `store.js` and the helpers, never `app.js`, so there are no circular imports
+(a test checks this too).
 
 ### Adding another way to enter workouts
 

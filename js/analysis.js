@@ -1,5 +1,5 @@
 // Aggregations over flat set rows (see flattenRows in model.js). All weights in kg.
-import { weekStart } from './model.js';
+import { weekStart, toKg } from './model.js';
 
 export const METRICS = {
   e1rm: { label: 'Estimated 1RM', unit: 'weight', zero: false, agg: 'max', field: (r) => r.e1rmKg },
@@ -76,7 +76,7 @@ export function weeklySetsByCategory(rows) {
 export function bodyweightSeries(workouts) {
   return workouts
     .filter((w) => w.bodyweight != null)
-    .map((w) => ({ date: w.date, value: w.bodyweightUnit === 'lb' ? w.bodyweight * 0.45359237 : w.bodyweight }))
+    .map((w) => ({ date: w.date, value: toKg(w.bodyweight, w.bodyweightUnit) }))
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -179,13 +179,15 @@ export function fatigueCurve(rows, maxSet = 8) {
 
 /**
  * RPE drift per exercise in a session: last minus first RPE among the working
- * sets done at the same weight and reps (the biggest such group, at least 2 sets).
+ * sets of the same type done at the same weight and reps (the biggest such group,
+ * at least 2 sets). The type keeps a top set out of the back-off sets that happen
+ * to use the same weight and reps.
  * 4×5 @ 7, 7, 8, 8 has a drift of +1. Returns [{date, value, n}] averaged per session.
  */
 export function rpeDrift(rows) {
   const out = [];
   for (const rs of groupBy(withRpe(rows), (r) => r.entryId).values()) {
-    const byLoad = groupBy(rs, (r) => (r.weightKg == null ? undefined : `${r.weightKg}|${r.reps}`));
+    const byLoad = groupBy(rs, (r) => (r.weightKg == null ? undefined : `${r.type}|${r.weightKg}|${r.reps}`));
     let best = null;
     for (const g of byLoad.values()) if (g.length >= 2 && (!best || g.length > best.length)) best = g;
     if (!best) continue;
@@ -211,6 +213,11 @@ export function loadOptions(rows, min = 2) {
   }).filter((o) => o.sessions >= min).sort((a, b) => b.sessions - a.sessions || b.weightKg - a.weightKg);
 }
 const round1 = (v) => Math.round(v * 10) / 10;
+
+/** The weight × reps option to show: the current one if it is still offered, else the most common, else none. */
+export function chooseLoad(loads, current) {
+  return loads.some((l) => l.key === current) ? current : loads[0]?.key ?? null;
+}
 
 export function rpeAtLoad(rows, weightKg, reps) {
   return perSession(withRpe(rows).filter((r) => r.reps === reps && r.weightKg != null && round1(r.weightKg) === weightKg), (r) => r.rpe);
@@ -247,18 +254,23 @@ export function blockWave(rows, metricKey) {
   return out;
 }
 
-/** One summary row per block. Deload weeks are left out of the per-week averages. */
+/**
+ * One summary row per block. Deload weeks are left out of the per-week averages.
+ * Weeks are counted as calendar weeks (Monday to Sunday) for every workout: counting
+ * block week numbers for some and calendar weeks for those without one counted the
+ * same week twice.
+ */
 export function blockSummary(rows) {
   const out = new Map();
   for (const [blockId, rs] of groupBy(rows, (r) => r.blockId || undefined)) {
     const train = rs.filter((r) => !r.deload);
     const rated = withRpe(train);
     const planned = rated.filter((r) => r.targetRpe != null);
-    const weeks = new Set(train.map((r) => r.blockWeek ?? weekStart(r.date))).size;
+    const weeks = new Set(train.map((r) => weekStart(r.date))).size;
     const e1 = rs.filter((r) => isWorking(r) && r.e1rmKg != null).map((r) => r.e1rmKg);
     out.set(blockId, {
       sessions: new Set(rs.map((r) => r.workoutId)).size,
-      weeks: new Set(rs.map((r) => r.blockWeek ?? weekStart(r.date))).size,
+      weeks: new Set(rs.map((r) => weekStart(r.date))).size,
       avgRpe: mean(rated.map((r) => r.rpe)),
       avgTarget: mean(planned.map((r) => r.targetRpe)),
       avgDeviation: mean(planned.map((r) => r.rpe - r.targetRpe)),
