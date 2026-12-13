@@ -6,6 +6,12 @@ Workouts are typed in from a training notebook, kept in the browser's own databa
 
 ## Using it
 
+On the first visit the app asks whether to **load demo data** (a made-up year of training:
+12 mesocycles rotating hypertrophy, strength and peaking blocks with deloads, 4 workouts a
+week, 14 exercises, prescribed and actual RPE on every set, a holiday and a sick week) or to
+**start clean**. *Data → Reset* (or *Remove demo data* in the banner) deletes everything in
+the browser and shows that choice again.
+
 - **Log**: pick the date (the training block, week and deload flag fill in from it), add
   exercises and type the sets. The quick-entry box understands
   notebook notation, so `100 1x3@7, 90 4x5@7,7,8,8` becomes one set of 3 at 100 and four
@@ -150,7 +156,7 @@ npm test         # unit tests for the parser, CSV round trip and calculations (N
 
 Code layout: `js/model.js` (data shapes, e1RM, CSV rows), `js/parser.js` (quick entry),
 `js/csv.js`, `js/analysis.js`, `js/charts.js` (SVG charts), `js/db.js` (IndexedDB),
-`js/app.js` (log, history, progress, library, data), `js/rpe.js` (the RPE page), `js/ui.js`
+`js/app.js` (welcome, log, history, progress, library, data), `js/rpe.js` (the RPE page), `js/ui.js`
 (DOM helpers and dialogs), `js/demo.js` (made-up demo data), `sw.js` (offline cache of the
 app files; bump `CACHE` when adding files), `manifest.webmanifest` and `icons/` (install).
 

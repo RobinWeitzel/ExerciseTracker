@@ -20,12 +20,18 @@ const state = { categories: [], exercises: [], variations: [], blocks: [], worko
 const SETTINGS_KEY = 'et.settings';
 const DRAFT_KEY = 'et.draft';
 const DEFAULT_COLUMNS = { target: true, rir: false, rest: false, tempo: false, duration: false, distance: false, notes: true };
+// localStorage can be missing or throw (private windows, embedded previews): never let that break the app.
+const local = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* not available */ } },
+  remove(k) { try { localStorage.removeItem(k); } catch { /* not available */ } },
+};
 const settings = (() => {
   let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'); } catch { /* ignore */ }
-  return { unit: 'kg', lastExport: null, demo: false, ...saved, columns: { ...DEFAULT_COLUMNS, ...(saved.columns || {}) } };
+  try { saved = JSON.parse(local.get(SETTINGS_KEY) || '{}'); } catch { /* ignore */ }
+  return { unit: 'kg', lastExport: null, demo: false, onboarded: false, ...saved, columns: { ...DEFAULT_COLUMNS, ...(saved.columns || {}) } };
 })();
-const saveSettings = () => localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+const saveSettings = () => local.set(SETTINGS_KEY, JSON.stringify(settings));
 
 const COLS = [
   { k: 'type', label: 'Type' },
@@ -65,8 +71,17 @@ const VIEWS = {
 };
 let currentView = 'log';
 
+/** Routes are plain #names (#log, #history, …, #edit-<workout id>); old #/log/<id> links still work. */
+function parseHash() {
+  let raw = location.hash.replace(/^#\/?/, '');
+  try { raw = decodeURIComponent(raw); } catch { /* keep as is */ }
+  if (raw.startsWith('edit-')) return ['log', raw.slice(5)];
+  const [view, arg] = raw.split('/');
+  return [view || 'log', arg];
+}
+
 function route() {
-  const [, view = 'log', arg] = location.hash.split('/');
+  const [view, arg] = parseHash();
   currentView = VIEWS[view] ? view : 'log';
   document.querySelectorAll('nav.tabs a').forEach((a) => {
     a.classList.toggle('active', a.dataset.view === currentView);
@@ -74,19 +89,25 @@ function route() {
   });
   document.title = `${document.querySelector('nav.tabs a.active span')?.textContent || 'Log'} · Exercise Tracker`;
   window.scrollTo(0, 0);
-  VIEWS[currentView](arg ? decodeURIComponent(arg) : undefined);
+  if (currentView === 'log' && !arg && needsWelcome()) renderWelcome();
+  else VIEWS[currentView](arg || undefined);
   renderBanner();
 }
 
 function renderBanner() {
   const b = document.getElementById('banner');
   b.replaceChildren();
+  if (!db.isPersistent()) {
+    b.append(h('div', { class: 'banner warn' },
+      h('span', { text: 'This browser does not let the app store data here, so everything is lost when the page closes. Open the app in a normal browser tab to keep your workouts.' })));
+  }
   if (settings.demo) {
     b.append(h('div', { class: 'banner warn' },
-      h('span', { text: 'You are looking at demo data. Delete it before logging real workouts.' }),
-      h('button', { class: 'small', text: 'Delete demo data', onclick: () => deleteAll(true) })));
+      h('span', { text: 'You are looking at demo data (a made-up year of training).' }),
+      h('button', { class: 'small', text: 'Remove demo data', onclick: () => resetAll() })));
     return;
   }
+  if (!db.isPersistent()) return;
   if (!state.workouts.length) return;
   const lastChange = Math.max(...state.workouts.map((w) => w.updatedAt || 0));
   const last = settings.lastExport;
@@ -116,14 +137,14 @@ function newDraft(date = todayISO()) {
 }
 function loadDraft() {
   try {
-    const d = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    const d = JSON.parse(local.get(DRAFT_KEY));
     if (d && Array.isArray(d.entries)) return d;
   } catch { /* ignore */ }
   return newDraft();
 }
 function touch() {
   draft.dirty = true;
-  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  local.set(DRAFT_KEY, JSON.stringify(draft));
   const st = document.querySelector('.save-status');
   if (st) st.textContent = saveStatusText();
 }
@@ -219,16 +240,16 @@ async function saveDraft() {
   Object.assign(state, lib);
   state.workouts = [...state.workouts.filter((w) => w.id !== workout.id), workout];
   draft = newDraft(workout.date);
-  localStorage.removeItem(DRAFT_KEY);
-  toast(`Saved workout of ${formatDate(workout.date)}.`, { href: `#/log/${workout.id}`, label: 'Edit' });
-  if (location.hash !== '#/log') location.hash = '#/log'; else route();
+  local.remove(DRAFT_KEY);
+  toast(`Saved workout of ${formatDate(workout.date)}.`, { href: `#edit-${workout.id}`, label: 'Edit' });
+  if (location.hash !== '#log') location.hash = '#log'; else route();
 }
 
 async function discardDraft() {
   if (draft.dirty && !(await askConfirm('The workout you are entering has not been saved. Discard it?', { title: 'Discard workout?', ok: 'Discard', danger: true }))) return;
   draft = newDraft();
-  localStorage.removeItem(DRAFT_KEY);
-  if (location.hash !== '#/log') location.hash = '#/log'; else renderLog();
+  local.remove(DRAFT_KEY);
+  if (location.hash !== '#log') location.hash = '#log'; else renderLog();
 }
 
 function lastPerformance(e) {
@@ -262,7 +283,7 @@ function rerenderLog() {
 
 function openInEditor(w) {
   draft = draftFromWorkout(w);
-  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  local.set(DRAFT_KEY, JSON.stringify(draft));
 }
 
 function saveStatusText() {
@@ -279,11 +300,11 @@ function blockLabel(blockId, week, deload) {
 function renderLog(arg) {
   if (arg && arg !== draft.id) {
     const w = state.workouts.find((x) => x.id === arg);
-    if (!w) { toast('That workout no longer exists.'); location.hash = '#/log'; return; }
+    if (!w) { toast('That workout no longer exists.'); location.hash = '#log'; return; }
     if (draft.dirty) {
-      history.replaceState(null, '', draft.id ? `#/log/${draft.id}` : '#/log');
+      history.replaceState(null, '', draft.id ? `#edit-${draft.id}` : '#log');
       askConfirm(`The workout in the editor has unsaved changes. Discard them and open ${formatDate(w.date)}?`, { title: 'Unsaved workout', ok: 'Discard and open', danger: true })
-        .then((ok) => { if (ok) { openInEditor(w); history.replaceState(null, '', `#/log/${w.id}`); renderLog(); } });
+        .then((ok) => { if (ok) { openInEditor(w); history.replaceState(null, '', `#edit-${w.id}`); renderLog(); } });
     } else openInEditor(w);
   }
   const view = $view();
@@ -306,10 +327,6 @@ function renderLog(arg) {
           draft.blockId ? h('span', { class: 'chip accent', text: blockLabel(draft.blockId, draft.blockWeek, draft.deload) }) : null)),
       h('div', { class: 'actions' },
         draft.id || draft.dirty ? h('button', { class: 'ghost', text: draft.id ? 'Cancel editing' : 'Clear', onclick: discardDraft }) : null)),
-    !state.workouts.length && !draft.dirty && !settings.demo ? h('div', { class: 'card welcome' },
-      h('h2', { text: 'Welcome' }),
-      h('p', { text: 'Type in a workout from the notebook below. The quick-entry box per exercise understands the notebook notation, e.g. "100 1x3@7, 90 4x5@7,7,8,8".' }),
-      h('p', {}, 'Want to look around first? ', h('a', { href: '#/data', text: 'Load the demo data' }), ' (16 made-up weeks).')) : null,
     draft.errors?.length ? h('div', { class: 'errors', role: 'alert' },
       h('strong', { text: 'Fix these before saving:' }), h('ul', {}, draft.errors.map((e) => h('li', { text: e })))) : null,
 
@@ -347,7 +364,7 @@ function renderLog(arg) {
       field('Workout notes', h('input', { value: draft.notes, 'data-fk': 'notes', placeholder: 'how it felt, …',
         oninput: (ev) => { draft.notes = ev.target.value; touch(); } }), 'span-all'),
       sameDay.length ? h('p', { class: 'note span-all' }, `There is already a saved workout on this date. `,
-        sameDay.map((w) => h('a', { href: `#/log/${w.id}`, text: 'Open it' }))) : null),
+        sameDay.map((w) => h('a', { href: `#edit-${w.id}`, text: 'Open it' }))) : null),
 
     h('datalist', { id: 'dl-exercises' }, [...state.exercises].sort(sortByName).map((e) => h('option', { value: e.name }))),
     h('datalist', { id: 'dl-categories' }, [...state.categories].sort(sortByName).map((c) => h('option', { value: c.name }))),
@@ -579,11 +596,11 @@ function renderHistory() {
           w.durationMin != null ? h('span', { class: 'chip', text: `${w.durationMin} min` }) : null,
           w.bodyweight != null ? h('span', { class: 'chip', text: `BW ${w.bodyweight} ${w.bodyweightUnit}` }) : null)),
       h('div', { class: 'actions' },
-        h('a', { class: 'button small', href: `#/log/${w.id}`, text: 'Edit' }),
+        h('a', { class: 'button small', href: `#edit-${w.id}`, text: 'Edit' }),
         h('button', { class: 'small ghost', text: 'Repeat', title: 'Start a new workout with the same exercises and sets',
           onclick: async () => {
             if (draft.dirty && !(await askConfirm('Replace the unsaved workout in the editor with a copy of this one?', { title: 'Unsaved workout', ok: 'Replace', danger: true }))) return;
-            draft = draftFromWorkout(w, true); touch(); location.hash = '#/log';
+            draft = draftFromWorkout(w, true); touch(); location.hash = '#log';
           } }),
         h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
           await db.write({ del: { workouts: [w.id] } });
@@ -612,7 +629,7 @@ function renderHistory() {
       state.workouts.length ? h('div', { class: 'actions' },
         field('Exercise', select([{ value: '', label: 'All exercises' }, ...exerciseOptions()], historyFilter,
           (v) => { historyFilter = v; historyLimit = 30; renderHistory(); }))) : null),
-    !state.workouts.length ? h('div', { class: 'card empty-card' }, h('p', {}, 'No workouts yet. ', h('a', { href: '#/log', text: 'Log your first one.' }))) : null,
+    !state.workouts.length ? h('div', { class: 'card empty-card' }, h('p', {}, 'No workouts yet. ', h('a', { href: '#log', text: 'Log your first one.' }))) : null,
     groups.map((g) => {
       const labels = [...new Set(g.items.filter((w) => w.blockId).map((w) => blockLabel(w.blockId, w.blockWeek, w.deload)))];
       return h('section', { class: 'week-group' },
@@ -632,7 +649,7 @@ function renderProgress() {
   const view = $view();
   const rows = flattenRows(state);
   if (!rows.length) {
-    fill(view, h('h1', { text: 'Progress' }), h('p', { class: 'empty' }, 'Nothing to analyse yet. ', h('a', { href: '#/log', text: 'Log a workout' }), ' or load demo data under Data.'));
+    fill(view, h('h1', { text: 'Progress' }), h('p', { class: 'empty' }, 'Nothing to analyse yet. ', h('a', { href: '#log', text: 'Log a workout' }), ' or load demo data under Data.'));
     return;
   }
   if (!prog.exerciseId || !state.exercises.some((e) => e.id === prog.exerciseId)) {
@@ -993,8 +1010,7 @@ function renderLibrary() {
 // Data: export, import, settings
 
 function exportCSV() {
-  const rows = flattenRows(state);
-  const csv = toCSV(CSV_COLUMNS, rows.map(rowToRecord));
+  const csv = csvText();
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const a = h('a', { href: url, download: `exercise-log-${todayISO()}.csv` });
   document.body.append(a);
@@ -1005,6 +1021,22 @@ function exportCSV() {
   saveSettings();
   renderBanner();
   if (currentView === 'data') renderData();
+}
+
+function csvText() {
+  return toCSV(CSV_COLUMNS, flattenRows(state).map(rowToRecord));
+}
+
+async function copyCSV() {
+  try {
+    await navigator.clipboard.writeText(csvText());
+    settings.lastExport = Date.now();
+    saveSettings();
+    renderBanner();
+    toast('CSV copied. Paste it into a text file and save it as exercise-log.csv.');
+  } catch {
+    toast('Copying was blocked by the browser. Use Download CSV instead.');
+  }
 }
 
 async function importNamed(named, mode) {
@@ -1039,24 +1071,67 @@ async function importCSVText(text, mode) {
   return importNamed(workouts, mode);
 }
 
-async function deleteAll(demoOnly = false) {
-  if (demoOnly) {
-    if (!(await askConfirm('Everything currently stored in the app is removed.', { title: 'Delete the demo data?', ok: 'Delete', danger: true }))) return;
+/** Delete everything and go back to the welcome screen (demo data or start clean). */
+async function resetAll() {
+  if (settings.demo || !state.workouts.length) {
+    const ok = await askConfirm(settings.demo
+      ? 'The demo workouts, blocks and exercises are removed. Afterwards you can start clean or load the demo again.'
+      : 'Everything stored in the app is removed and you start from the welcome screen.',
+    { title: settings.demo ? 'Remove the demo data?' : 'Reset the app?', ok: settings.demo ? 'Remove demo data' : 'Reset', danger: true });
+    if (!ok) return;
   } else {
-    const answer = await askPrompt('Delete all data?', '', {
-      message: 'This deletes every workout, block and the whole library from this browser. Download a CSV first if you want a backup.',
+    const answer = await askPrompt('Delete all your data?', '', {
+      message: `This deletes ${state.workouts.length} workouts, all blocks and the whole library from this browser. Download a CSV first if you want a backup.`,
       label: 'Type DELETE to confirm', ok: 'Delete everything',
     });
-    if (answer !== 'DELETE') return;
+    if (answer?.trim().toUpperCase() !== 'DELETE') return;
   }
   await db.write({ clear: db.STORES });
   Object.assign(state, { categories: [], exercises: [], variations: [], blocks: [], workouts: [] });
-  settings.demo = false;
-  settings.lastExport = null;
+  Object.assign(settings, { demo: false, lastExport: null, onboarded: false });
   saveSettings();
   draft = newDraft();
-  localStorage.removeItem(DRAFT_KEY);
-  route();
+  local.remove(DRAFT_KEY);
+  toast('All data was removed.');
+  if (location.hash !== '#log') location.hash = '#log'; else route();
+}
+
+async function loadDemo() {
+  fill($view(), h('div', { class: 'welcome-screen' }, h('p', { class: 'loading', text: 'Creating a year of workouts…' })));
+  await new Promise((r) => setTimeout(r, 30)); // let the message paint
+  await importNamed(demoWorkouts(), 'replace');
+  Object.assign(settings, { demo: true, onboarded: true, lastExport: null });
+  saveSettings();
+  draft = newDraft();
+  local.remove(DRAFT_KEY);
+  toast(`Loaded ${state.workouts.length} made-up workouts.`);
+  if (location.hash !== '#progress') location.hash = '#progress'; else route();
+}
+
+// ---------------------------------------------------------------------------
+// Welcome screen: shown on the log page until there is data or a choice was made.
+
+const needsWelcome = () => !state.workouts.length && !settings.onboarded && !draft.dirty;
+
+function renderWelcome() {
+  const choose = (cls, title, text, points, button) => h('section', { class: `choice ${cls}` },
+    h('h2', { text: title }), h('p', { text }),
+    points ? h('ul', {}, points.map((p) => h('li', { text: p }))) : null,
+    button);
+  fill($view(), h('div', { class: 'welcome-screen' },
+    h('img', { src: 'icons/icon.svg', alt: '', width: 56, height: 56, class: 'welcome-icon' }),
+    h('h1', { text: 'Exercise Tracker' }),
+    h('p', { class: 'lead', text: 'Log workouts from the training notebook, follow RPE and strength across mesocycles, and export everything as CSV for pandas.' }),
+    h('div', { class: 'choices' },
+      choose('demo', 'Explore with demo data', 'Fill the app with a made-up year of training to see every chart and table in use.', [
+        '12 mesocycles: hypertrophy, strength and peaking, each ending in a deload',
+        '4 workouts a week, 14 exercises with variations',
+        'Prescribed and actual RPE on every set, bodyweight, session RPE',
+      ], h('button', { class: 'primary', text: 'Load demo data', onclick: loadDemo })),
+      choose('clean', 'Start with an empty log', 'Go straight to entering your own workouts. You can still load the demo later under Data.', null,
+        h('button', { text: 'Start clean', onclick: () => { settings.onboarded = true; saveSettings(); route(); } }))),
+    h('p', { class: 'muted small center' }, 'Have a CSV export from another device? ',
+      h('a', { href: '#data', text: 'Import it under Data' }), '. Everything stays in this browser; nothing is uploaded.')));
 }
 
 async function renderData() {
@@ -1073,7 +1148,9 @@ async function renderData() {
     h('section', { class: 'card' },
       h('h2', { text: 'Export' }),
       h('p', { text: `${state.workouts.length} workouts, ${rows.length} sets. ` + (settings.lastExport ? `Last export: ${new Date(settings.lastExport).toLocaleString('en-GB')}.` : 'Never exported.') }),
-      h('button', { class: 'primary', text: 'Download CSV', disabled: !rows.length, onclick: exportCSV }),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary', text: 'Download CSV', disabled: !rows.length, onclick: exportCSV }),
+        h('button', { text: 'Copy CSV', disabled: !rows.length, title: 'For when downloads are blocked: paste into a text file and save it as .csv', onclick: copyCSV })),
       h('p', { class: 'muted', text: 'One row per set. The file is also your backup: import it here to restore the data or move it to another browser.' }),
       h('details', {}, h('summary', { text: 'Columns and a pandas starter' }),
         h('pre', {}, h('code', { text: PANDAS_SNIPPET })),
@@ -1123,14 +1200,12 @@ async function renderData() {
           renderData();
         } }) : null)),
     h('section', { class: 'card' },
-      h('h2', { text: 'Demo and reset' }),
-      !state.workouts.length ? h('p', {}, h('button', { text: 'Load demo data', onclick: async () => {
-        await importNamed(demoWorkouts(), 'replace');
-        settings.demo = true; saveSettings();
-        toast('Loaded 16 weeks of made-up workouts.');
-        location.hash = '#/progress';
-      } }), ' ', h('span', { class: 'muted', text: 'Sixteen weeks (four mesocycles) of made-up workouts to try the app.' })) : null,
-      h('button', { class: 'danger', text: 'Delete all data', disabled: !state.workouts.length && !state.exercises.length, onclick: () => deleteAll(false) })),
+      h('h2', { text: 'Demo data and reset' }),
+      settings.demo ? h('p', { text: 'The app currently holds the demo data (a made-up year of training).' })
+        : !state.workouts.length ? h('p', {}, 'Want to see the app in use? ',
+          h('button', { class: 'small', text: 'Load demo data', onclick: loadDemo }), ' ', h('span', { class: 'muted', text: 'A made-up year of training.' })) : null,
+      h('p', { class: 'muted small', text: 'Reset deletes everything in this browser (workouts, blocks, library) and shows the welcome screen again, where you can start clean or load the demo.' }),
+      h('button', { class: 'danger', text: settings.demo ? 'Remove demo data' : 'Reset all data…', disabled: !state.workouts.length && !state.exercises.length && !state.blocks.length, onclick: resetAll })),
   );
 }
 
@@ -1163,13 +1238,10 @@ work.groupby("date").rpe_vs_expected.mean().rolling(3).mean().plot()
 // Start
 
 async function start() {
-  try {
-    Object.assign(state, await db.loadAll());
-  } catch (err) {
-    $view().replaceChildren(h('div', { class: 'errors' }, h('strong', { text: 'Could not open the browser database. ' }),
-      h('span', { text: 'Private browsing windows and some browser settings block it. ' + (err?.message || '') })));
-    return;
-  }
+  Object.assign(state, await db.loadAll()); // falls back to memory when the browser blocks storage
+  // Flags about data that is no longer there (storage blocked, or cleared by the browser) are stale.
+  if (!state.workouts.length && settings.demo) settings.demo = false;
+  if (!db.isPersistent()) settings.onboarded = false;
   if (state.workouts.length) db.requestPersistence().catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch(() => { /* offline support is optional */ });

@@ -350,6 +350,7 @@ export function flattenRows(state) {
   const workouts = [...state.workouts].sort((a, b) => a.date.localeCompare(b.date) || (a.updatedAt ?? 0) - (b.updatedAt ?? 0));
   for (const w of workouts) {
     const block = idx.bl.get(w.blockId);
+    const wd = weekday(w.date); // toLocaleDateString is slow: once per workout, not per set
     w.entries.forEach((e, ei) => {
       const ex = idx.ex.get(e.exerciseId);
       const cat = idx.cat.get(ex?.categoryId);
@@ -360,7 +361,7 @@ export function flattenRows(state) {
         const est = e1rm({ weight: weightKg, reps: s.reps, rpe: s.rpe, rir: s.rir });
         const targetRpe = s.targetRpe ?? null;
         rows.push({
-          workoutId: w.id, date: w.date, weekday: weekday(w.date),
+          workoutId: w.id, date: w.date, weekday: wd,
           blockId: block ? block.id : null, block: block?.name ?? '',
           blockWeek: block ? w.blockWeek ?? null : null, deload: !!(block && w.deload),
           bodyweight: w.bodyweight, bodyweightUnit: w.bodyweight == null ? null : w.bodyweightUnit,

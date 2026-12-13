@@ -109,7 +109,7 @@ test('analysis over demo data', () => {
   for (const n of demoWorkouts()) lib.workouts.push(resolveNamedWorkout(n, lib).workout);
   const rows = flattenRows(lib);
   const ohp = lib.exercises.find((e) => e.name === 'OHP');
-  assert.equal(lib.variations.filter((v) => v.exerciseId === ohp.id).length, 2);
+  assert.equal(lib.variations.filter((v) => v.exerciseId === ohp.id).length, 1); // Seated dumbbell
   const ohpRows = rows.filter((r) => r.exerciseId === ohp.id);
   const series = dailyMetric(ohpRows, 'e1rm');
   assert.ok(series.length > 20);
@@ -117,7 +117,7 @@ test('analysis over demo data', () => {
   const rm = repMaxes(ohpRows);
   assert.ok(rm.some((r) => r.reps === 3));
   const wk = weeklySetsByCategory(rows);
-  assert.ok(wk.weeks.length >= 15);
+  assert.ok(wk.weeks.length >= 50);
   // warm-ups never count
   assert.ok(dailyMetric(ohpRows.filter((r) => r.type === 'warmup'), 'sets').length === 0);
 });
@@ -160,24 +160,28 @@ function demoRows() {
 
 test('RPE analysis over demo data', () => {
   const { lib, rows } = demoRows();
-  assert.equal(lib.blocks.length, 4);
+  assert.equal(lib.blocks.length, 12);
+  assert.equal(lib.workouts.length > 180, true);
   const sum = rpeSummary(rows);
-  assert.ok(sum.n > 300 && sum.nPlanned === sum.n);
+  assert.ok(sum.n > 2500 && sum.nPlanned === sum.n);
   assert.ok(sum.avgDeviation > 0 && sum.avgDeviation < 1, `deviation ${sum.avgDeviation}`);
   assert.ok(sum.nExpected > 100);
   const calib = targetCalibration(rows);
-  assert.deepEqual(calib.map((c) => c.target), [6, 7, 7.5, 8, 9]);
+  assert.ok([6, 7, 8, 8.5, 9, 9.5].every((t) => calib.some((c) => c.target === t)));
+  assert.ok(Math.abs(sum.avgVsExpected) < 0.5, `expected-RPE bias ${sum.avgVsExpected}`);
   const curve = fatigueCurve(rows);
   assert.equal(curve[0].setNo, 1);
   assert.ok(curve[3].avgRpe > curve[1].avgRpe, 'later sets feel harder');
   assert.ok(rpeDrift(rows).length > 20);
   const wave = blockWave(rows, 'target');
-  const first = wave.values().next().value;
-  assert.deepEqual([...first.keys()].sort(), [1, 2, 3, 4]);
-  assert.ok(first.get(4).deload);
-  assert.ok(first.get(3).value > first.get(1).value, 'targets ramp up over the block');
+  const first = wave.get(lib.blocks.find((b) => b.name === 'Block 1: Hypertrophy').id);
+  assert.deepEqual([...first.keys()].sort(), [1, 2, 3, 4, 5]);
+  assert.ok(first.get(5).deload && !first.get(4).deload);
+  assert.ok(first.get(4).value > first.get(1).value, 'targets ramp up over the block');
+  const strength = inferBlockShape(lib.blocks.find((b) => b.name === 'Block 2: Strength'), lib.workouts);
+  assert.deepEqual([strength.weeks, strength.deloadWeeks], [4, [4]]);
   const summary = blockSummary(rows);
-  assert.equal(summary.size, 4);
+  assert.equal(summary.size, 12);
   const ohp = rows.filter((r) => r.exercise === 'OHP' && !r.variation);
   const opts = loadOptions(ohp);
   assert.ok(opts.length > 0);

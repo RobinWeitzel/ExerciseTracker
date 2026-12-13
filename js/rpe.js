@@ -19,7 +19,7 @@ export function renderRpe({ state, settings }) {
   const view = $view();
   const all = flattenRows(state);
   if (!withRpe(all).length) {
-    fill(view, h('h1', { text: 'RPE' }), h('p', { class: 'empty' }, 'No sets with an RPE yet. ', h('a', { href: '#/log', text: 'Log a workout' }), ' or load demo data under Data.'));
+    fill(view, h('h1', { text: 'RPE' }), h('p', { class: 'empty' }, 'No sets with an RPE yet. ', h('a', { href: '#log', text: 'Log a workout' }), ' or load demo data under Data.'));
     return;
   }
   const unit = settings.unit;
@@ -223,7 +223,7 @@ export function renderRpe({ state, settings }) {
             h('td', { class: 'r', text: signed(s.avgDeviation) }), h('td', { class: 'r', text: signed(s.avgVsExpected) }),
             h('td', { class: 'r', text: s.hardPerWeek == null ? '–' : String(round(s.hardPerWeek, 1)) }),
             exercise ? h('td', { class: 'r', text: s.bestE1rm == null ? '–' : fmtW(s.bestE1rm) }) : null);
-        })))) : h('p', { class: 'empty' }, 'No workouts belong to a training block yet. Add blocks under ', h('a', { href: '#/library', text: 'Library' }), '.'),
+        })))) : h('p', { class: 'empty' }, 'No workouts belong to a training block yet. Add blocks under ', h('a', { href: '#library', text: 'Library' }), '.'),
       h('p', { class: 'muted small', text: 'Averages leave out deload weeks.' })),
 
     h('div', { class: 'two-col', id: 'rpe-volume' },
