@@ -22,13 +22,54 @@ export const $view = () => document.getElementById('view');
 export function fill(el, ...kids) {
   el.replaceChildren(...kids.flat(Infinity).filter((c) => c != null && c !== false));
 }
-export function toast(msg, action) {
+/** Short message at the bottom. action: { label, href } or { label, onclick } (e.g. Undo). */
+export function toast(msg, action, ms = 5000) {
   const t = document.getElementById('toast');
-  fill(t, h('span', { text: msg }), action ? h('a', { href: action.href, text: action.label, onclick: () => (t.hidden = true) }) : null);
+  const hide = () => { t.hidden = true; };
+  fill(t, h('span', { text: msg }), action ? (action.href
+    ? h('a', { href: action.href, text: action.label, onclick: hide })
+    : h('button', { type: 'button', text: action.label, onclick: () => { hide(); action.onclick(); } })) : null);
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 5000);
+  toast.timer = setTimeout(hide, ms);
 }
+
+/**
+ * In-app replacement for confirm/prompt: a modal <dialog> with optional fields.
+ * Resolves to { fieldName: value } on OK, or null on cancel / Escape.
+ */
+export function askForm({ title, message, fields = [], ok = 'OK', cancel = 'Cancel', danger = false }) {
+  return new Promise((resolve) => {
+    const inputs = fields.map((f) => h('input', {
+      name: f.name, value: f.value ?? '', placeholder: f.placeholder, inputmode: f.inputmode, autocomplete: 'off',
+      'aria-label': f.label || title,
+    }));
+    const submit = h('button', { type: 'submit', class: danger ? 'primary danger-fill' : 'primary', text: ok });
+    const dlg = h('dialog', { class: 'dlg', 'aria-label': title });
+    const close = (v) => { dlg.close(); dlg.remove(); resolve(v); };
+    const form = h('form', { method: 'dialog', onsubmit: (ev) => {
+      ev.preventDefault();
+      close(Object.fromEntries(fields.map((f, i) => [f.name, inputs[i].value])));
+    } },
+    h('h2', { text: title }),
+    message ? h('p', { class: 'dlg-msg', text: message }) : null,
+    fields.map((f, i) => h('label', { class: 'field' }, f.label ? h('span', { class: 'field-label', text: f.label }) : null, inputs[i],
+      f.hint ? h('span', { class: 'field-hint', text: f.hint }) : null)),
+    h('div', { class: 'dlg-actions' },
+      cancel ? h('button', { type: 'button', class: 'ghost', text: cancel, onclick: () => close(null) }) : null,
+      submit));
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); close(null); });
+    dlg.append(form);
+    document.body.append(dlg);
+    dlg.showModal();
+    if (inputs[0]) { inputs[0].focus(); inputs[0].select(); } else submit.focus();
+  });
+}
+export const askConfirm = (message, { title = 'Are you sure?', ok = 'OK', danger = false } = {}) =>
+  askForm({ title, message, ok, danger }).then((v) => v !== null);
+export const askPrompt = (title, value = '', { message, label, placeholder, ok = 'Save', hint } = {}) =>
+  askForm({ title, message, ok, fields: [{ name: 'v', label, value, placeholder, hint }] }).then((v) => (v ? v.v : null));
+export const askAlert = (message, title = 'Note') => askForm({ title, message, ok: 'OK', cancel: null }).then(() => {});
 
 export function field(label, control, cls) {
   return h('label', { class: 'field ' + (cls || '') }, h('span', { class: 'field-label', text: label }), control);

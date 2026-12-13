@@ -3,7 +3,7 @@ import {
   SET_TYPES, SET_TYPE_LABELS, UNITS, CSV_COLUMNS, uid, norm, key, todayISO, formatDate,
   parseNum, parseSeconds, formatSeconds, fromKg, round, findExercise, findVariation, findCategory,
   resolveNamedWorkout, workoutToNamed, flattenRows, rowToRecord, recordsToNamedWorkouts, summarizeSets,
-  blockFor, inferBlockShape, findBlock, parseIntList, weekStart, addDays,
+  blockFor, inferBlockShape, findBlock, parseIntList, weekStart, addDays, daysBetween,
 } from './model.js';
 import { parseQuick } from './parser.js';
 import { toCSV, parseCSVObjects } from './csv.js';
@@ -11,7 +11,7 @@ import { lineChart, stackedColumns, formatTick } from './charts.js';
 import { METRICS, filterRows, dailyMetric, repMaxes, weeklySetsByCategory, bodyweightSeries } from './analysis.js';
 import { demoWorkouts } from './demo.js';
 import { renderRpe } from './rpe.js';
-import { h, $view, fill, toast, field, select, sortByName, sortByCreated, SERIES_VARS, OTHER_COLOR, rangeFrom, tile, seriesTable } from './ui.js';
+import { h, $view, fill, toast, field, select, askForm, askConfirm, askPrompt, askAlert, sortByName, sortByCreated, SERIES_VARS, OTHER_COLOR, rangeFrom, tile, seriesTable } from './ui.js';
 
 // ---------------------------------------------------------------------------
 // State
@@ -68,7 +68,11 @@ let currentView = 'log';
 function route() {
   const [, view = 'log', arg] = location.hash.split('/');
   currentView = VIEWS[view] ? view : 'log';
-  document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === currentView));
+  document.querySelectorAll('nav.tabs a').forEach((a) => {
+    a.classList.toggle('active', a.dataset.view === currentView);
+    if (a.dataset.view === currentView) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  document.title = `${document.querySelector('nav.tabs a.active span')?.textContent || 'Log'} · Exercise Tracker`;
   window.scrollTo(0, 0);
   VIEWS[currentView](arg ? decodeURIComponent(arg) : undefined);
   renderBanner();
@@ -120,6 +124,8 @@ function loadDraft() {
 function touch() {
   draft.dirty = true;
   localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  const st = document.querySelector('.save-status');
+  if (st) st.textContent = saveStatusText();
 }
 function emptySetRow() {
   return { type: 'working', weight: '', reps: '', target: '', rpe: '', rir: '', rest: '', tempo: '', duration: '', distance: '', notes: '' };
@@ -218,8 +224,8 @@ async function saveDraft() {
   if (location.hash !== '#/log') location.hash = '#/log'; else route();
 }
 
-function discardDraft() {
-  if (draft.dirty && !confirm('Discard this unsaved workout?')) return;
+async function discardDraft() {
+  if (draft.dirty && !(await askConfirm('The workout you are entering has not been saved. Discard it?', { title: 'Discard workout?', ok: 'Discard', danger: true }))) return;
   draft = newDraft();
   localStorage.removeItem(DRAFT_KEY);
   if (location.hash !== '#/log') location.hash = '#/log'; else renderLog();
@@ -254,84 +260,123 @@ function rerenderLog() {
   if (sel && el.setSelectionRange) { try { el.setSelectionRange(...sel); } catch { /* not a text input */ } }
 }
 
+function openInEditor(w) {
+  draft = draftFromWorkout(w);
+  localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+}
+
+function saveStatusText() {
+  if (draft.id) return draft.dirty ? 'Unsaved changes' : 'No changes yet';
+  return draft.dirty ? 'Draft kept on this device until you save' : '';
+}
+
+function blockLabel(blockId, week, deload) {
+  const b = state.blocks.find((x) => x.id === blockId);
+  if (!b) return '';
+  return `${b.name}${week ? ` · week ${week}` : ''}${deload ? ' · deload' : ''}`;
+}
+
 function renderLog(arg) {
   if (arg && arg !== draft.id) {
     const w = state.workouts.find((x) => x.id === arg);
     if (!w) { toast('That workout no longer exists.'); location.hash = '#/log'; return; }
-    if (draft.dirty && !confirm('You have an unsaved workout in the editor. Discard it and open this one?')) {
+    if (draft.dirty) {
       history.replaceState(null, '', draft.id ? `#/log/${draft.id}` : '#/log');
-    } else {
-      draft = draftFromWorkout(w);
-      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
-    }
+      askConfirm(`The workout in the editor has unsaved changes. Discard them and open ${formatDate(w.date)}?`, { title: 'Unsaved workout', ok: 'Discard and open', danger: true })
+        .then((ok) => { if (ok) { openInEditor(w); history.replaceState(null, '', `#/log/${w.id}`); renderLog(); } });
+    } else openInEditor(w);
   }
   const view = $view();
   if (!draft.blockManual && (draft.blockId === undefined || (draft.blockId && !state.blocks.some((b) => b.id === draft.blockId)))) autoAssignBlock(draft);
 
   const visible = COLS.filter((c) => !c.optional || settings.columns[c.k]
     || draft.entries.some((e) => e.sets.some((s) => norm(s[c.k]) !== '')));
-
   const sameDay = state.workouts.filter((w) => w.date === draft.date && w.id !== draft.id);
+  const setCount = draft.entries.reduce((a, e) => a + e.sets.length, 0);
+  const named = draft.entries.filter((e) => norm(e.exercise)).length;
+  const sortedBlocks = [...state.blocks].sort((a, b) => b.startDate.localeCompare(a.startDate));
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(draft.date);
 
   fill(view,
     h('div', { class: 'view-head' },
-      h('h1', { text: draft.id ? 'Edit workout' : 'Log a workout' }),
+      h('div', {},
+        h('h1', { text: draft.id ? 'Edit workout' : 'Log a workout' }),
+        h('p', { class: 'subtitle' },
+          validDate ? formatDate(draft.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) : 'No date',
+          draft.blockId ? h('span', { class: 'chip accent', text: blockLabel(draft.blockId, draft.blockWeek, draft.deload) }) : null)),
       h('div', { class: 'actions' },
-        draft.id || draft.dirty ? h('button', { class: 'ghost', text: draft.id ? 'Cancel editing' : 'Clear', onclick: discardDraft }) : null,
-        h('button', { class: 'primary', text: 'Save workout', title: 'Ctrl+S', onclick: saveDraft }))),
+        draft.id || draft.dirty ? h('button', { class: 'ghost', text: draft.id ? 'Cancel editing' : 'Clear', onclick: discardDraft }) : null)),
+    !state.workouts.length && !draft.dirty && !settings.demo ? h('div', { class: 'card welcome' },
+      h('h2', { text: 'Welcome' }),
+      h('p', { text: 'Type in a workout from the notebook below. The quick-entry box per exercise understands the notebook notation, e.g. "100 1x3@7, 90 4x5@7,7,8,8".' }),
+      h('p', {}, 'Want to look around first? ', h('a', { href: '#/data', text: 'Load the demo data' }), ' (16 made-up weeks).')) : null,
     draft.errors?.length ? h('div', { class: 'errors', role: 'alert' },
       h('strong', { text: 'Fix these before saving:' }), h('ul', {}, draft.errors.map((e) => h('li', { text: e })))) : null,
-    h('section', { class: 'card workout-meta' },
+
+    h('section', { class: 'card meta-grid' },
       field('Date', h('input', { type: 'date', value: draft.date, 'data-fk': 'date', required: true,
         onchange: (ev) => { draft.date = ev.target.value; if (!draft.blockManual) autoAssignBlock(draft); touch(); rerenderLog(); } })),
-      field(`Bodyweight`, h('div', { class: 'with-unit' },
+      field('Bodyweight', h('div', { class: 'with-unit' },
         h('input', { class: 'num', inputmode: 'decimal', value: draft.bodyweight, 'data-fk': 'bw', placeholder: 'optional',
           oninput: (ev) => { draft.bodyweight = ev.target.value; touch(); } }),
         select(UNITS.map((u) => ({ value: u, label: u })), draft.bodyweightUnit, (v) => { draft.bodyweightUnit = v; touch(); }, { 'aria-label': 'Bodyweight unit' }))),
+      field('Session RPE', h('input', { class: 'num', inputmode: 'decimal', value: draft.sessionRpe, 'data-fk': 'srpe', placeholder: '1–10',
+        title: 'How hard the whole workout was', oninput: (ev) => { draft.sessionRpe = ev.target.value; touch(); } })),
+      field('Duration (min)', h('input', { class: 'num', inputmode: 'numeric', value: draft.durationMin, 'data-fk': 'duration', placeholder: 'optional',
+        oninput: (ev) => { draft.durationMin = ev.target.value; touch(); } })),
+      field('Training block', select([
+        { value: '', label: 'No block' },
+        ...sortedBlocks.map((b) => ({ value: b.id, label: `${b.name} (from ${formatDate(b.startDate, { day: 'numeric', month: 'short' })})` })),
+        { value: '__new', label: '+ New block…' },
+      ], draft.blockId || '', async (v) => {
+        if (v === '__new') { await createBlockFromEditor(); return; }
+        draft.blockManual = true;
+        draft.blockId = v || null;
+        const b = state.blocks.find((x) => x.id === v);
+        if (b) {
+          const week = Math.max(1, Math.floor(daysBetween(b.startDate, draft.date) / 7) + 1);
+          draft.blockWeek = String(week);
+          draft.deload = (b.deloadWeeks || []).includes(week);
+        } else { draft.blockWeek = ''; draft.deload = false; }
+        touch(); rerenderLog();
+      }, { 'data-fk': 'block' }), 'span-2'),
+      draft.blockId ? field('Week', h('input', { class: 'num', inputmode: 'numeric', value: draft.blockWeek, 'data-fk': 'block-week',
+        oninput: (ev) => { draft.blockWeek = ev.target.value; draft.blockManual = true; touch(); } })) : null,
+      draft.blockId ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.deload, 'data-fk': 'deload',
+        onchange: (ev) => { draft.deload = ev.target.checked; draft.blockManual = true; touch(); rerenderLog(); } }), 'Deload week') : null,
       field('Workout notes', h('input', { value: draft.notes, 'data-fk': 'notes', placeholder: 'how it felt, …',
-        oninput: (ev) => { draft.notes = ev.target.value; touch(); } }), 'grow'),
-      h('div', { class: 'meta-row' },
-        field('Training block', select([
-          { value: '', label: 'No block' },
-          ...[...state.blocks].sort((a, b) => b.startDate.localeCompare(a.startDate)).map((b) => ({ value: b.id, label: `${b.name} (from ${formatDate(b.startDate, { day: 'numeric', month: 'short' })})` })),
-          { value: '__new', label: '+ New block…' },
-        ], draft.blockId || '', async (v) => {
-          if (v === '__new') { await createBlockFromEditor(); return; }
-          draft.blockManual = true;
-          draft.blockId = v || null;
-          const b = state.blocks.find((x) => x.id === v);
-          if (b) {
-            const week = Math.floor((Date.parse(draft.date) - Date.parse(b.startDate)) / (7 * 86400000)) + 1;
-            draft.blockWeek = String(Math.max(1, week));
-            draft.deload = (b.deloadWeeks || []).includes(Math.max(1, week));
-          } else { draft.blockWeek = ''; draft.deload = false; }
-          touch(); rerenderLog();
-        }, { 'data-fk': 'block' })),
-        draft.blockId ? field('Week', h('input', { class: 'num tiny-num', inputmode: 'numeric', value: draft.blockWeek, 'data-fk': 'block-week',
-          oninput: (ev) => { draft.blockWeek = ev.target.value; draft.blockManual = true; touch(); } })) : null,
-        draft.blockId ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: draft.deload, 'data-fk': 'deload',
-          onchange: (ev) => { draft.deload = ev.target.checked; draft.blockManual = true; touch(); } }), ' Deload') : null,
-        field('Session RPE', h('input', { class: 'num tiny-num', inputmode: 'decimal', value: draft.sessionRpe, 'data-fk': 'srpe', placeholder: '1–10',
-          title: 'How hard the whole workout was', oninput: (ev) => { draft.sessionRpe = ev.target.value; touch(); } })),
-        field('Duration (min)', h('input', { class: 'num tiny-num', inputmode: 'numeric', value: draft.durationMin, 'data-fk': 'duration',
-          oninput: (ev) => { draft.durationMin = ev.target.value; touch(); } }))),
-      sameDay.length ? h('p', { class: 'note' }, 'You already saved a workout on this date. ',
+        oninput: (ev) => { draft.notes = ev.target.value; touch(); } }), 'span-all'),
+      sameDay.length ? h('p', { class: 'note span-all' }, `There is already a saved workout on this date. `,
         sameDay.map((w) => h('a', { href: `#/log/${w.id}`, text: 'Open it' }))) : null),
+
     h('datalist', { id: 'dl-exercises' }, [...state.exercises].sort(sortByName).map((e) => h('option', { value: e.name }))),
     h('datalist', { id: 'dl-categories' }, [...state.categories].sort(sortByName).map((c) => h('option', { value: c.name }))),
     draft.entries.map((e, i) => entryCard(e, i, visible)),
-    h('div', { class: 'add-row' },
-      h('button', { text: '+ Add exercise', title: 'Ctrl+Enter', onclick: addEntry }),
-      h('span', { class: 'muted small', text: 'Shortcuts: Ctrl+Enter adds an exercise, Ctrl+S saves.' })),
+    h('button', { class: 'add-exercise', title: 'Ctrl+Enter', onclick: addEntry }, h('span', { 'aria-hidden': 'true', text: '+' }), ' Add exercise'),
+    h('p', { class: 'muted small hide-mobile', text: 'Shortcuts: Ctrl+Enter adds an exercise, Ctrl+S saves, Enter in a set moves to the next set.' }),
+
+    h('div', { class: 'save-bar' },
+      h('div', { class: 'save-info' },
+        h('strong', { text: `${named} exercise${named === 1 ? '' : 's'} · ${setCount} set${setCount === 1 ? '' : 's'}` }),
+        h('span', { class: 'save-status', text: saveStatusText() })),
+      h('button', { class: 'primary', text: draft.id ? 'Save changes' : 'Save workout', title: 'Ctrl+S', onclick: saveDraft })),
   );
 }
 
 async function createBlockFromEditor() {
-  const name = norm(prompt('Name of the new training block (mesocycle):', `Block ${state.blocks.length + 1}`));
+  const v = await askForm({
+    title: 'New training block',
+    message: `It starts on the Monday of the workout's week (${formatDate(weekStart(draft.date))}). You can change the details later under Library.`,
+    fields: [
+      { name: 'name', label: 'Name', value: `Block ${state.blocks.length + 1}` },
+      { name: 'weeks', label: 'Weeks, including the deload week', value: '4', inputmode: 'numeric', hint: 'Leave empty if open-ended. The last week is marked as deload.' },
+    ],
+    ok: 'Create block',
+  });
+  const name = norm(v?.name);
   if (!name) { rerenderLog(); return; }
-  if (findBlock(state, name)) { alert(`A block called "${name}" already exists.`); rerenderLog(); return; }
-  const weeksText = prompt('How many weeks, including the deload week? (leave empty if open-ended)', '4');
-  const weeks = parseNum(weeksText);
+  if (findBlock(state, name)) { await askAlert(`A block called "${name}" already exists.`); rerenderLog(); return; }
+  const weeks = parseNum(v.weeks);
   const b = {
     id: uid(), name, startDate: weekStart(draft.date), weeks: Number.isInteger(weeks) && weeks > 0 ? weeks : null,
     deloadWeeks: Number.isInteger(weeks) && weeks > 1 ? [weeks] : [], notes: '', createdAt: Date.now(),
@@ -341,7 +386,7 @@ async function createBlockFromEditor() {
   draft.blockManual = false;
   autoAssignBlock(draft);
   touch();
-  toast(`Created ${name}, starting ${formatDate(b.startDate)}. Edit it under Library.`);
+  toast(`Created ${name}, starting ${formatDate(b.startDate)}.`);
   rerenderLog();
 }
 
@@ -353,6 +398,7 @@ function addEntry() {
   touch();
   focusAfterRender = `${e.key}-ex`;
   rerenderLog();
+  document.querySelector(`[data-fk="${CSS.escape(`${e.key}-ex`)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
 function applyQuick(e) {
@@ -369,12 +415,25 @@ function applyQuick(e) {
   rerenderLog();
 }
 
+/** Enter in a set field: same field of the next set, or a new set copied from this one. */
+function nextSetField(e, k, col) {
+  const target = `${e.key}-s${k + 1}-${col}`;
+  if (k + 1 < e.sets.length) { document.querySelector(`[data-fk="${CSS.escape(target)}"]`)?.focus(); return; }
+  const cur = e.sets[k];
+  if (!norm(cur.reps) && !norm(cur.duration) && !norm(cur.distance)) return;
+  e.sets.push({ ...cur, rpe: '', rir: '', notes: '' });
+  touch();
+  focusAfterRender = target;
+  rerenderLog();
+}
+
 function entryCard(e, i, visible) {
   const ex = findExercise(state, e.exercise);
   const isNew = norm(e.exercise) && !ex;
   const variations = ex ? state.variations.filter((v) => v.exerciseId === ex.id).sort(sortByName) : [];
   const last = norm(e.exercise) ? lastPerformance(e) : null;
   const vName = (id) => state.variations.find((v) => v.id === id)?.name;
+  const catName = ex ? state.categories.find((c) => c.id === ex.categoryId)?.name : '';
   const move = (d) => {
     const j = i + d;
     if (j < 0 || j >= draft.entries.length) return;
@@ -383,77 +442,81 @@ function entryCard(e, i, visible) {
   };
 
   const setsTable = e.sets.length ? h('table', { class: 'sets' },
-    h('thead', {}, h('tr', {}, h('th', { text: '#' }), visible.map((c) => h('th', { text: c.label, title: c.title })), h('th'))),
-    h('tbody', {}, e.sets.map((s, k) => h('tr', {},
-      h('td', { class: 'muted', text: k + 1 }),
-      visible.map((c) => h('td', {}, c.k === 'type'
-        ? select(SET_TYPES.map((t) => ({ value: t, label: SET_TYPE_LABELS[t] })), s.type, (v) => { s.type = v; touch(); },
+    h('thead', {}, h('tr', {}, h('th', { text: '#' }), visible.map((c) => h('th', { class: `c-${c.k}`, text: c.label, title: c.title })), h('th'))),
+    h('tbody', {}, e.sets.map((s, k) => h('tr', { class: s.type === 'warmup' ? 'warmup' : '' },
+      h('td', { class: 'c-no', text: k + 1 }),
+      visible.map((c) => h('td', { class: `c-${c.k}`, 'data-label': c.label }, c.k === 'type'
+        ? select(SET_TYPES.map((t) => ({ value: t, label: SET_TYPE_LABELS[t] })), s.type, (v) => { s.type = v; touch(); rerenderLog(); },
           { 'data-fk': `${e.key}-s${k}-type`, 'aria-label': `Set ${k + 1} type` })
         : h('input', {
           class: c.w || 'text', value: s[c.k], 'data-fk': `${e.key}-s${k}-${c.k}`, 'aria-label': `Set ${k + 1} ${c.label}`,
-          inputmode: ['weight', 'rpe', 'distance'].includes(c.k) ? 'decimal' : ['reps', 'rir'].includes(c.k) ? 'numeric' : undefined,
+          placeholder: c.k === 'notes' ? 'Set notes' : c.k === 'tempo' ? '3-1-1-0' : undefined,
+          inputmode: ['weight', 'rpe', 'target', 'distance'].includes(c.k) ? 'decimal' : ['reps', 'rir'].includes(c.k) ? 'numeric' : undefined,
+          enterkeyhint: 'next', autocomplete: 'off',
           oninput: (ev) => { s[c.k] = ev.target.value; touch(); },
+          onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey) { ev.preventDefault(); nextSetField(e, k, c.k); } },
         }))),
-      h('td', {}, h('button', { class: 'icon', title: 'Remove set', 'aria-label': `Remove set ${k + 1}`, text: '✕',
+      h('td', { class: 'c-del' }, h('button', { class: 'icon', title: 'Remove set', 'aria-label': `Remove set ${k + 1}`, text: '✕',
         onclick: () => { e.sets.splice(k, 1); touch(); rerenderLog(); } })))))) : null;
 
   return h('section', { class: 'card entry' },
     h('div', { class: 'entry-head' },
       h('span', { class: 'entry-no', text: i + 1 }),
-      field('Exercise', h('input', {
-        list: 'dl-exercises', value: e.exercise, placeholder: 'e.g. OHP', 'data-fk': `${e.key}-ex`, autocomplete: 'off',
-        oninput: (ev) => { e.exercise = ev.target.value; touch(); },
-        onchange: () => {
-          const found = findExercise(state, e.exercise);
-          if (found) { e.exercise = found.name; e.category = state.categories.find((c) => c.id === found.categoryId)?.name || ''; }
-          touch(); rerenderLog();
-        },
-      }), 'ex-field'),
-      field('Variation', h('span', {},
-        h('input', {
-          list: `dl-var-${e.key}`, value: e.variation, placeholder: 'standard', 'data-fk': `${e.key}-var`, autocomplete: 'off',
-          oninput: (ev) => { e.variation = ev.target.value; touch(); },
-          onchange: () => {
-            const found = ex && findVariation(state, ex.id, e.variation);
-            if (found) e.variation = found.name;
-            touch(); rerenderLog();
-          },
-        }),
-        h('datalist', { id: `dl-var-${e.key}` }, variations.map((v) => h('option', { value: v.name }))))),
-      isNew
-        ? field('Category (new exercise)', h('input', {
+      h('div', { class: 'entry-fields' },
+        h('label', { class: 'field ex-field' },
+          h('span', { class: 'field-label' }, 'Exercise', catName ? h('span', { class: 'cat', text: ` · ${catName}` }) : null),
+          h('input', {
+            list: 'dl-exercises', value: e.exercise, placeholder: 'e.g. OHP', 'data-fk': `${e.key}-ex`, autocomplete: 'off', enterkeyhint: 'next',
+            oninput: (ev) => { e.exercise = ev.target.value; touch(); },
+            onchange: () => {
+              const found = findExercise(state, e.exercise);
+              if (found) { e.exercise = found.name; e.category = state.categories.find((c) => c.id === found.categoryId)?.name || ''; }
+              touch(); rerenderLog();
+            },
+          })),
+        field('Variation', h('span', { class: 'datalist-wrap' },
+          h('input', {
+            list: `dl-var-${e.key}`, value: e.variation, placeholder: 'standard', 'data-fk': `${e.key}-var`, autocomplete: 'off', enterkeyhint: 'next',
+            oninput: (ev) => { e.variation = ev.target.value; touch(); },
+            onchange: () => {
+              const found = ex && findVariation(state, ex.id, e.variation);
+              if (found) e.variation = found.name;
+              touch(); rerenderLog();
+            },
+          }),
+          h('datalist', { id: `dl-var-${e.key}` }, variations.map((v) => h('option', { value: v.name }))))),
+        isNew ? field('Category (new exercise)', h('input', {
           list: 'dl-categories', value: e.category, placeholder: 'e.g. Shoulders', 'data-fk': `${e.key}-cat`, autocomplete: 'off',
           class: norm(e.category) ? '' : 'needs', oninput: (ev) => { e.category = ev.target.value; touch(); },
-        }))
-        : ex ? h('span', { class: 'chip', text: state.categories.find((c) => c.id === ex.categoryId)?.name || '' }) : null,
-      field('Unit', select(UNITS.map((u) => ({ value: u, label: u })), e.unit, (v) => { e.unit = v; touch(); }, { 'data-fk': `${e.key}-unit` })),
+        })) : null,
+        field('Unit', select(UNITS.map((u) => ({ value: u, label: u })), e.unit, (v) => { e.unit = v; touch(); }, { 'data-fk': `${e.key}-unit` }), 'unit-field')),
       h('div', { class: 'entry-actions' },
         h('button', { class: 'icon', title: 'Move up', 'aria-label': 'Move exercise up', text: '↑', disabled: i === 0, onclick: () => move(-1) }),
         h('button', { class: 'icon', title: 'Move down', 'aria-label': 'Move exercise down', text: '↓', disabled: i === draft.entries.length - 1, onclick: () => move(1) }),
-        h('button', { class: 'icon', title: 'Remove exercise', 'aria-label': 'Remove exercise', text: '✕', onclick: () => {
-          if (e.sets.length && !confirm(`Remove ${norm(e.exercise) || 'this exercise'} and its ${e.sets.length} sets?`)) return;
+        h('button', { class: 'icon', title: 'Remove exercise', 'aria-label': 'Remove exercise', text: '✕', onclick: async () => {
+          if (e.sets.length && !(await askConfirm(`Remove ${norm(e.exercise) || 'this exercise'} and its ${e.sets.length} sets from the workout?`, { title: 'Remove exercise?', ok: 'Remove', danger: true }))) return;
           draft.entries.splice(i, 1); touch(); rerenderLog();
         } }))),
-    isNew ? h('p', { class: 'note', text: `"${norm(e.exercise)}" is new. It will be added to your library when you save.` }) : null,
-    last ? h('p', { class: 'last-time' },
-      h('span', { class: 'muted', text: `Last time (${formatDate(last.w.date)}${last.en.variationId ? ', ' + vName(last.en.variationId) : ''}): ` }),
-      h('span', { text: summarizeSets(last.en.sets, last.en.unit) }), ' ',
-      h('button', { class: 'link', text: 'Copy these sets', onclick: () => {
+    isNew ? h('p', { class: 'note', text: `"${norm(e.exercise)}" is new. It is added to the library when you save.` }) : null,
+    last ? h('div', { class: 'last-time' },
+      h('div', {},
+        h('span', { class: 'last-label', text: `Last time · ${formatDate(last.w.date, { weekday: 'short', day: 'numeric', month: 'short' })}${last.en.variationId ? ' · ' + vName(last.en.variationId) : ''}` }),
+        h('span', { text: summarizeSets(last.en.sets, last.en.unit) })),
+      h('button', { class: 'small', text: 'Copy sets', onclick: () => {
         e.sets.push(...last.en.sets.map((s) => ({ ...setToRow(s), notes: '' })));
         if (!norm(e.variation) && last.en.variationId) e.variation = vName(last.en.variationId);
         e.unit = last.en.unit; touch(); rerenderLog();
       } })) : null,
     h('div', { class: 'quick-row' },
       h('input', {
-        class: 'quick', value: e.quick, 'data-fk': `${e.key}-quick`, autocomplete: 'off', spellcheck: 'false',
-        placeholder: 'Quick entry, e.g. 100 1x3@7, 90 4x5@7,7,8,8 (Enter adds the sets)',
-        'aria-label': 'Quick entry',
+        class: 'quick', value: e.quick, 'data-fk': `${e.key}-quick`, autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', enterkeyhint: 'done',
+        placeholder: 'Quick entry: 100 1x3@7, 90 4x5@8>7,7,8,8', 'aria-label': 'Quick entry',
         oninput: (ev) => { e.quick = ev.target.value; touch(); },
         onkeydown: (ev) => { if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey) { ev.preventDefault(); applyQuick(e); } },
       }),
-      h('button', { text: 'Add sets', onclick: () => applyQuick(e) }),
-      h('details', { class: 'help' }, h('summary', { text: 'Syntax' }), quickHelp())),
+      h('button', { text: 'Add sets', onclick: () => applyQuick(e) })),
     e.quickErrors?.length ? h('ul', { class: 'quick-errors' }, e.quickErrors.map((m) => h('li', { text: m }))) : null,
+    h('details', { class: 'help' }, h('summary', { text: 'How to write quick entry' }), quickHelp()),
     setsTable,
     h('div', { class: 'entry-foot' },
       h('button', { class: 'small', text: '+ Set', onclick: () => {
@@ -469,27 +532,27 @@ function entryCard(e, i, visible) {
 
 function quickHelp() {
   return h('div', { class: 'help-body' },
-    h('p', { text: 'Write the sets the way they are in the notebook. Each group is [weight] SETSxREPS [@ RPE].' }),
+    h('p', { text: 'Write the sets the way they are in the notebook. Each group is [weight] SETSxREPS [@ RPE], groups separated by commas.' }),
     h('table', {}, h('tbody', {},
-      [['100 1x3@7, 90 4x5@7,7,8,8', '1 set of 3 at 100 (RPE 7), then 4 sets of 5 at 90 (one RPE per set)'],
-        ['4x5@8', '4 sets of 5, all RPE 8, same weight as the previous set'],
-        ['60kg 3x10 @ 8; 50 2x12', 'A unit sets the exercise unit; ";" or a new line also separates groups'],
-        ['w 40 2x5, t 100 1x3@8, b 90 3x5', 'Prefixes set the type: w warm-up, t top, b back-off, d drop, a AMRAP'],
+      [['100 1x3@7, 90 4x5@7,7,8,8', '1 set of 3 at 100 (RPE 7), then 4 sets of 5 at 90, one RPE per set'],
+        ['4x5@8', '4 sets of 5 at RPE 8, same weight as the set before'],
         ['90 4x5@8>7,7,8,8', 'Prescribed RPE 8 (target), felt 7, 7, 8, 8'],
         ['90 4x5@8>', 'Only the prescribed RPE; type the actual RPEs into the table'],
+        ['60kg 3x10 @ 8; 50 2x12', 'A unit sets the exercise unit; ";" or a new line also separates groups'],
+        ['w 40 2x5, t 100 1x3@8, b 90 3x5', 'Set types: w warm-up, t top, b back-off, d drop, a AMRAP'],
         ['bw 3x8@9', 'Bodyweight exercise (weight 0; log added weight as the weight)']]
         .map(([a, b]) => h('tr', {}, h('td', {}, h('code', { text: a })), h('td', { text: b }))))),
-    h('p', { class: 'muted', text: 'Use a dot for decimals (RPE 7.5). You can edit every set in the table afterwards.' }));
+    h('p', { class: 'muted', text: 'Use a dot for decimals (RPE 7.5). Every set can be edited in the table afterwards.' }));
 }
 
 document.addEventListener('keydown', (ev) => {
-  if (currentView !== 'log') return;
+  if (currentView !== 'log' || document.querySelector('dialog[open]')) return;
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); saveDraft(); }
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); addEntry(); }
 });
 
 // ---------------------------------------------------------------------------
-// History
+// History, grouped by week
 
 let historyFilter = '';
 let historyLimit = 30;
@@ -497,50 +560,67 @@ let historyLimit = 30;
 function renderHistory() {
   const view = $view();
   const exById = new Map(state.exercises.map((e) => [e.id, e]));
-  const catById = new Map(state.categories.map((c) => [c.id, c]));
   const vrById = new Map(state.variations.map((v) => [v.id, v]));
   let list = [...state.workouts].sort((a, b) => b.date.localeCompare(a.date) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   if (historyFilter) list = list.filter((w) => w.entries.some((e) => e.exerciseId === historyFilter));
+  const groups = [];
+  for (const w of list.slice(0, historyLimit)) {
+    const wk = weekStart(w.date);
+    if (!groups.length || groups[groups.length - 1].wk !== wk) groups.push({ wk, items: [] });
+    groups[groups.length - 1].items.push(w);
+  }
+
+  const workoutCard = (w) => h('article', { class: 'card workout' },
+    h('header', {},
+      h('div', { class: 'workout-title' },
+        h('h3', { text: formatDate(w.date, { weekday: 'long', day: 'numeric', month: 'short' }) }),
+        h('div', { class: 'chips' },
+          w.sessionRpe != null ? h('span', { class: 'chip', text: `Session RPE ${w.sessionRpe}` }) : null,
+          w.durationMin != null ? h('span', { class: 'chip', text: `${w.durationMin} min` }) : null,
+          w.bodyweight != null ? h('span', { class: 'chip', text: `BW ${w.bodyweight} ${w.bodyweightUnit}` }) : null)),
+      h('div', { class: 'actions' },
+        h('a', { class: 'button small', href: `#/log/${w.id}`, text: 'Edit' }),
+        h('button', { class: 'small ghost', text: 'Repeat', title: 'Start a new workout with the same exercises and sets',
+          onclick: async () => {
+            if (draft.dirty && !(await askConfirm('Replace the unsaved workout in the editor with a copy of this one?', { title: 'Unsaved workout', ok: 'Replace', danger: true }))) return;
+            draft = draftFromWorkout(w, true); touch(); location.hash = '#/log';
+          } }),
+        h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
+          await db.write({ del: { workouts: [w.id] } });
+          state.workouts = state.workouts.filter((x) => x.id !== w.id);
+          renderHistory();
+          toast(`Deleted the workout of ${formatDate(w.date)}.`, { label: 'Undo', onclick: async () => {
+            await db.write({ put: { workouts: [w] } });
+            state.workouts.push(w);
+            if (currentView === 'history') renderHistory();
+          } }, 8000);
+        } }))),
+    w.notes ? h('p', { class: 'workout-notes', text: w.notes }) : null,
+    h('ul', { class: 'entries' }, w.entries.map((e) => {
+      const ex = exById.get(e.exerciseId);
+      const vr = vrById.get(e.variationId);
+      return h('li', {},
+        h('div', { class: 'entry-name' }, h('strong', { text: ex?.name || '?' }), vr ? h('span', { class: 'muted', text: ` · ${vr.name}` }) : null),
+        h('div', { class: 'entry-sets', text: summarizeSets(e.sets, e.unit) }),
+        e.notes ? h('div', { class: 'muted small', text: e.notes }) : null);
+    })));
 
   fill(view,
-    h('div', { class: 'view-head' }, h('h1', { text: 'History' }),
-      h('div', { class: 'actions' },
+    h('div', { class: 'view-head' },
+      h('div', {}, h('h1', { text: 'History' }),
+        state.workouts.length ? h('p', { class: 'subtitle', text: `${list.length} workout${list.length === 1 ? '' : 's'}${historyFilter ? ' with this exercise' : ''}` }) : null),
+      state.workouts.length ? h('div', { class: 'actions' },
         field('Exercise', select([{ value: '', label: 'All exercises' }, ...exerciseOptions()], historyFilter,
-          (v) => { historyFilter = v; historyLimit = 30; renderHistory(); })))),
-    !state.workouts.length ? h('p', { class: 'empty' }, 'No workouts yet. ', h('a', { href: '#/log', text: 'Log your first one.' })) : null,
-    state.workouts.length ? h('p', { class: 'muted', text: `${list.length} workout${list.length === 1 ? '' : 's'}` }) : null,
-    list.slice(0, historyLimit).map((w) => h('article', { class: 'card workout' },
-      h('header', {},
-        h('h2', { text: formatDate(w.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) }),
-        w.blockId ? h('span', { class: 'chip', text: `${state.blocks.find((b) => b.id === w.blockId)?.name ?? 'Block'} · week ${w.blockWeek ?? '?'}${w.deload ? ' · deload' : ''}` }) : null,
-        w.sessionRpe != null ? h('span', { class: 'chip', text: `Session RPE ${w.sessionRpe}` }) : null,
-        w.durationMin != null ? h('span', { class: 'chip', text: `${w.durationMin} min` }) : null,
-        w.bodyweight != null ? h('span', { class: 'chip', text: `BW ${w.bodyweight} ${w.bodyweightUnit}` }) : null,
-        h('div', { class: 'actions' },
-          h('a', { class: 'button small', href: `#/log/${w.id}`, text: 'Edit' }),
-          h('button', { class: 'small ghost', text: 'Repeat', title: 'Start a new workout with the same exercises and sets',
-            onclick: () => {
-              if (draft.dirty && !confirm('Replace the unsaved workout in the editor?')) return;
-              draft = draftFromWorkout(w, true); touch(); location.hash = '#/log';
-            } }),
-          h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
-            if (!confirm(`Delete the workout of ${formatDate(w.date)}? This cannot be undone.`)) return;
-            await db.write({ del: { workouts: [w.id] } });
-            state.workouts = state.workouts.filter((x) => x.id !== w.id);
-            renderHistory();
-          } }))),
-      w.notes ? h('p', { class: 'muted', text: w.notes }) : null,
-      h('ul', { class: 'entries' }, w.entries.map((e) => {
-        const ex = exById.get(e.exerciseId);
-        const vr = vrById.get(e.variationId);
-        return h('li', {},
-          h('span', { class: 'chip', text: catById.get(ex?.categoryId)?.name || '' }),
-          h('strong', { text: ex?.name || '?' }),
-          vr ? h('span', { class: 'muted', text: ` (${vr.name})` }) : null,
-          h('span', { text: ': ' + summarizeSets(e.sets, e.unit) }),
-          e.notes ? h('div', { class: 'muted small', text: e.notes }) : null);
-      })))),
-    list.length > historyLimit ? h('button', { text: `Show more (${list.length - historyLimit} left)`, onclick: () => { historyLimit += 50; renderHistory(); } }) : null,
+          (v) => { historyFilter = v; historyLimit = 30; renderHistory(); }))) : null),
+    !state.workouts.length ? h('div', { class: 'card empty-card' }, h('p', {}, 'No workouts yet. ', h('a', { href: '#/log', text: 'Log your first one.' }))) : null,
+    groups.map((g) => {
+      const labels = [...new Set(g.items.filter((w) => w.blockId).map((w) => blockLabel(w.blockId, w.blockWeek, w.deload)))];
+      return h('section', { class: 'week-group' },
+        h('h2', { class: 'week-head' }, `Week of ${formatDate(g.wk, { day: 'numeric', month: 'short', year: 'numeric' })}`,
+          labels.map((l) => h('span', { class: 'chip accent', text: l }))),
+        g.items.map(workoutCard));
+    }),
+    list.length > historyLimit ? h('button', { class: 'show-more', text: `Show more (${list.length - historyLimit} older)`, onclick: () => { historyLimit += 50; renderHistory(); } }) : null,
   );
 }
 
@@ -688,12 +768,12 @@ function weeklyTable(weeks, series) {
 function repMaxTable(rows, showVariation) {
   const rm = repMaxes(rows);
   if (!rm.length) return h('p', { class: 'empty', text: 'No weighted sets in this selection.' });
-  return h('table', { class: 'data' },
+  return h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
     h('thead', {}, h('tr', {}, h('th', { class: 'r', text: 'Reps' }), h('th', { class: 'r', text: 'Weight' }), h('th', { class: 'r', text: 'RPE' }),
       showVariation ? h('th', { text: 'Variation' }) : null, h('th', { text: 'Date' }))),
     h('tbody', {}, rm.map((r) => h('tr', {},
       h('td', { class: 'r', text: String(r.reps) }), h('td', { class: 'r', text: fmtW(r.weightKg) }), h('td', { class: 'r', text: r.rpe == null ? '–' : String(r.rpe) }),
-      showVariation ? h('td', { text: r.variation || 'Standard' }) : null, h('td', { text: formatDate(r.date) })))));
+      showVariation ? h('td', { text: r.variation || 'Standard' }) : null, h('td', { text: formatDate(r.date) }))))));
 }
 
 let resizeTimer;
@@ -726,11 +806,11 @@ function workoutsTouching(pred) {
 }
 
 async function renameCategory(c) {
-  const name = norm(prompt('Rename category (an existing name merges them):', c.name));
+  const name = norm(await askPrompt('Rename category', c.name, { label: 'Name', hint: 'Using the name of another category merges the two.' }));
   if (!name || name === c.name) return;
   const target = findCategory(state, name);
   if (target && target.id !== c.id) {
-    if (!confirm(`Merge "${c.name}" into "${target.name}"? All its exercises move to "${target.name}".`)) return;
+    if (!(await askConfirm(`All exercises in "${c.name}" move to "${target.name}", and "${c.name}" is removed.`, { title: 'Merge categories?', ok: 'Merge' }))) return;
     const moved = state.exercises.filter((e) => e.categoryId === c.id).map((e) => ({ ...e, categoryId: target.id }));
     await commit({ put: { exercises: moved }, del: { categories: [c.id] } });
   } else await commit({ put: { categories: [{ ...c, name }] } });
@@ -738,11 +818,11 @@ async function renameCategory(c) {
 }
 
 async function renameExercise(ex) {
-  const name = norm(prompt('Rename exercise (an existing name merges them):', ex.name));
+  const name = norm(await askPrompt('Rename exercise', ex.name, { label: 'Name', hint: 'Using the name of another exercise merges the two (e.g. to fix a typo).' }));
   if (!name || name === ex.name) return;
   const target = findExercise(state, name);
   if (!target || target.id === ex.id) { await commit({ put: { exercises: [{ ...ex, name }] } }); renderLibrary(); return; }
-  if (!confirm(`Merge "${ex.name}" into "${target.name}"? All logged sets and variations move to "${target.name}".`)) return;
+  if (!(await askConfirm(`All logged sets and variations of "${ex.name}" move to "${target.name}", and "${ex.name}" is removed.`, { title: 'Merge exercises?', ok: 'Merge' }))) return;
   const putVars = [];
   const delVars = [];
   const remap = new Map();
@@ -762,11 +842,11 @@ async function renameExercise(ex) {
 }
 
 async function renameVariation(v) {
-  const name = norm(prompt('Rename variation (an existing name merges them):', v.name));
+  const name = norm(await askPrompt('Rename variation', v.name, { label: 'Name', hint: 'Using the name of another variation of this exercise merges the two.' }));
   if (!name || name === v.name) return;
   const target = findVariation(state, v.exerciseId, name);
   if (!target || target.id === v.id) { await commit({ put: { variations: [{ ...v, name }] } }); renderLibrary(); return; }
-  if (!confirm(`Merge "${v.name}" into "${target.name}"?`)) return;
+  if (!(await askConfirm(`Sets logged as "${v.name}" become "${target.name}".`, { title: 'Merge variations?', ok: 'Merge' }))) return;
   const workouts = workoutsTouching((e) => e.variationId === v.id);
   for (const w of workouts) for (const e of w.entries) if (e.variationId === v.id) e.variationId = target.id;
   await commit({ put: { workouts }, del: { variations: [v.id] } });
@@ -774,7 +854,7 @@ async function renameVariation(v) {
 }
 
 async function deleteVariation(v, used) {
-  if (!confirm(used ? `"${v.name}" is used in ${used} logged exercise${used === 1 ? '' : 's'}. Delete it and mark those as the standard variation?` : `Delete variation "${v.name}"?`)) return;
+  if (!(await askConfirm(used ? `It is used in ${used} logged exercise${used === 1 ? '' : 's'}; those become the standard variation.` : 'It has never been logged.', { title: `Delete ${v.name}?`, ok: 'Delete', danger: true }))) return;
   const workouts = workoutsTouching((e) => e.variationId === v.id);
   for (const w of workouts) for (const e of w.entries) if (e.variationId === v.id) e.variationId = null;
   await commit({ put: { workouts }, del: { variations: [v.id] } });
@@ -782,9 +862,9 @@ async function deleteVariation(v, used) {
 }
 
 async function addNamed(store, obj, exists) {
-  const name = norm(prompt(`New ${store.slice(0, -1)} name:`));
+  const name = norm(await askPrompt(`New ${store === 'categories' ? 'category' : store.slice(0, -1)}`, '', { label: 'Name', ok: 'Add' }));
   if (!name) return;
-  if (exists(name)) { alert(`"${name}" already exists.`); return; }
+  if (exists(name)) { await askAlert(`"${name}" already exists.`); return; }
   await commit({ put: { [store]: [{ id: uid(), name, createdAt: Date.now(), ...obj }] } });
   renderLibrary();
 }
@@ -817,9 +897,11 @@ function blocksCard() {
           notes: h('input', { value: b.notes || '', placeholder: 'goal, focus, …', 'aria-label': 'Notes' }),
         };
         return h('tr', {},
-          h('td', {}, inp.name), h('td', {}, inp.start), h('td', {}, inp.weeks), h('td', {}, inp.deload), h('td', {}, inp.notes),
-          h('td', { class: 'r', text: String(counts.get(b.id) || 0) }),
-          h('td', { class: 'r nowrap' },
+          h('td', { 'data-label': 'Name', class: 'c-name' }, inp.name), h('td', { 'data-label': 'Starts' }, inp.start),
+          h('td', { 'data-label': 'Weeks' }, inp.weeks), h('td', { 'data-label': 'Deload weeks' }, inp.deload),
+          h('td', { 'data-label': 'Notes', class: 'c-notes' }, inp.notes),
+          h('td', { class: 'r', 'data-label': 'Workouts', text: String(counts.get(b.id) || 0) }),
+          h('td', { class: 'r nowrap c-actions' },
             h('button', { class: 'small', text: 'Save', onclick: async () => {
               const name = norm(inp.name.value);
               const weeks = parseNum(inp.weeks.value);
@@ -838,7 +920,7 @@ function blocksCard() {
             } }),
             h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
               const n = counts.get(b.id) || 0;
-              if (!confirm(`Delete ${b.name}?${n ? ` Its ${n} workouts stay, without a block.` : ''}`)) return;
+              if (!(await askConfirm(n ? `Its ${n} workouts stay, without a block.` : 'No workouts belong to it.', { title: `Delete ${b.name}?`, ok: 'Delete', danger: true }))) return;
               const workouts = state.workouts.filter((w) => w.blockId === b.id).map((w) => ({ ...w, blockId: null, blockWeek: null, deload: false }));
               await commit({ put: { workouts }, del: { blocks: [b.id] } });
               renderLibrary();
@@ -899,7 +981,7 @@ function renderLibrary() {
               h('button', { class: 'small ghost', text: 'Rename', onclick: () => renameExercise(ex) }),
               h('button', { class: 'small ghost danger', text: 'Delete', disabled: used > 0, title: used ? 'Logged exercises cannot be deleted. Rename it to another exercise to merge instead.' : undefined,
                 onclick: async () => {
-                  if (!confirm(`Delete "${ex.name}"?`)) return;
+                  if (!(await askConfirm('It has never been logged.', { title: `Delete ${ex.name}?`, ok: 'Delete', danger: true }))) return;
                   await commit({ del: { exercises: [ex.id], variations: vars.map((v) => v.id) } }); renderLibrary();
                 } })));
         }))) : h('p', { class: 'muted small', text: 'No exercises in this category.' }));
@@ -959,9 +1041,12 @@ async function importCSVText(text, mode) {
 
 async function deleteAll(demoOnly = false) {
   if (demoOnly) {
-    if (!confirm('Delete the demo data? Everything currently stored in the app is removed.')) return;
+    if (!(await askConfirm('Everything currently stored in the app is removed.', { title: 'Delete the demo data?', ok: 'Delete', danger: true }))) return;
   } else {
-    const answer = prompt('This deletes every workout and the whole library from this browser. Download a CSV first if you want a backup.\n\nType DELETE to confirm.');
+    const answer = await askPrompt('Delete all data?', '', {
+      message: 'This deletes every workout, block and the whole library from this browser. Download a CSV first if you want a backup.',
+      label: 'Type DELETE to confirm', ok: 'Delete everything',
+    });
     if (answer !== 'DELETE') return;
   }
   await db.write({ clear: db.STORES });
@@ -1004,7 +1089,7 @@ async function renderData() {
       h('button', { text: 'Import', onclick: async () => {
         const file = fileInput.files[0];
         if (!file) { result.replaceChildren(h('p', { class: 'error', text: 'Choose a CSV file first.' })); return; }
-        if (importMode === 'replace' && state.workouts.length && !confirm('Replace ALL current data with the contents of the file?')) return;
+        if (importMode === 'replace' && state.workouts.length && !(await askConfirm('Everything currently stored in this browser is replaced by the contents of the file.', { title: 'Replace all data?', ok: 'Replace', danger: true }))) return;
         try {
           const r = await importCSVText(await file.text(), importMode);
           if (importMode === 'replace') settings.demo = false;
@@ -1020,7 +1105,7 @@ async function renderData() {
       h('h2', { text: 'Settings' }),
       field('Default weight unit', select(UNITS.map((u) => ({ value: u, label: u })), settings.unit, (v) => {
         settings.unit = v; saveSettings(); toast(`New exercises default to ${v}; charts show ${v}.`);
-      })),
+      }), 'narrow'),
       h('p', { class: 'field-label', text: 'Extra columns in the set table' }),
       h('div', { class: 'checks' }, Object.entries(OPTIONAL_LABELS).map(([k, label]) => h('label', {},
         h('input', { type: 'checkbox', checked: settings.columns[k], onchange: (ev) => { settings.columns[k] = ev.target.checked; saveSettings(); } }),
@@ -1028,7 +1113,9 @@ async function renderData() {
       h('p', { class: 'muted small', text: 'A column is always shown when a set has a value in it.' })),
     h('section', { class: 'card' },
       h('h2', { text: 'Storage' }),
-      h('p', { text: 'All data stays in this browser on this computer: nothing is uploaded. Clearing the browser\'s site data deletes it, so export a CSV now and then.' }),
+      h('p', { text: 'All data stays in this browser on this device: nothing is uploaded. Clearing the browser\'s site data deletes it, so export a CSV now and then.' }),
+      h('p', { class: 'muted small', text: 'Phone and laptop each keep their own copy; they do not sync. To move workouts across, download the CSV on one device and import it on the other with "Add to my data": workouts that already exist there are updated, new ones are added.' }),
+      h('p', { class: 'muted small', text: 'On a phone, "Add to Home Screen" (Safari share menu, or the Chrome menu) installs the app: it then opens full screen, works offline, and iOS no longer clears its data after a week without visits.' }),
       h('p', {}, 'Protected from automatic clean-up: ', h('strong', { text: persisted == null ? 'unknown' : persisted ? 'yes' : 'no' }), ' ',
         persisted === false ? h('button', { class: 'small', text: 'Ask the browser to keep it', onclick: async () => {
           const ok = await db.requestPersistence();
@@ -1084,6 +1171,9 @@ async function start() {
     return;
   }
   if (state.workouts.length) db.requestPersistence().catch(() => {});
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* offline support is optional */ });
+  }
   window.addEventListener('hashchange', route);
   route();
 }

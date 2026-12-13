@@ -66,6 +66,17 @@ function timeTicks(lo, hi) {
   return ticks;
 }
 
+// On touch screens a tap shows the tooltip and it stays briefly; with a mouse it follows the pointer.
+function leaveHandler(hide) {
+  let timer;
+  return (ev) => {
+    clearTimeout(timer);
+    if (ev.pointerType === 'touch') timer = setTimeout(hide, 3500);
+    else hide();
+  };
+}
+const isNarrow = (width) => width < 520;
+
 function tooltip(container) {
   let tip = container.querySelector(':scope > .chart-tip');
   if (!tip) { tip = h('div', 'chart-tip'); tip.hidden = true; container.appendChild(tip); }
@@ -117,14 +128,15 @@ function drawRef(svg, ref, x1, x2, y) {
 export function lineChart(container, series, opts = {}) {
   const fmt = opts.format || formatTick;
   const tickFmt = opts.tickFormat || formatTick;
-  const height = opts.height || 280;
+  const narrowBox = isNarrow(container.clientWidth || 640);
+  const height = Math.round((opts.height || 280) * (narrowBox ? 0.8 : 1));
   container.replaceChildren();
   container.classList.add('chart');
   series = series.filter((sr) => sr.points.length);
   if (!series.length) { container.appendChild(h('p', 'empty', 'No data for this selection.')); return; }
   if (series.length >= 2) container.appendChild(legend(series, false));
 
-  const width = Math.max(320, container.clientWidth || 640);
+  const width = Math.max(280, container.clientWidth || 640);
   const all = series.flatMap((sr) => sr.points);
   let xLo = Math.min(...all.map((p) => toMs(p.date)));
   let xHi = Math.max(...all.map((p) => toMs(p.date)));
@@ -133,9 +145,9 @@ export function lineChart(container, series, opts = {}) {
   const vals = all.map((p) => p.value).concat(ref ? [ref.value] : []);
   const yd = niceDomain(Math.min(...vals), Math.max(...vals), opts.zero);
 
-  const endLabels = series.length <= 4;
+  const endLabels = series.length <= 4 && !isNarrow(width);
   const longest = Math.max(...series.map((sr) => fmt(Math.max(...sr.points.map((p) => p.value))).length + (series.length > 1 ? sr.name.length + 1 : 0)));
-  const m = { top: 12, right: endLabels ? Math.min(220, 24 + longest * 7) : 16, bottom: 28, left: 52 };
+  const m = { top: 12, right: endLabels ? Math.min(220, 24 + longest * 7) : 12, bottom: 28, left: isNarrow(width) ? 40 : 52 };
   const pw = width - m.left - m.right;
   const ph = height - m.top - m.bottom;
   const X = (ms) => m.left + ((ms - xLo) / (xHi - xLo)) * pw;
@@ -202,14 +214,16 @@ export function lineChart(container, series, opts = {}) {
     tip.show(rows, fmtDay(toMs(date)), x, n ? yMid / n : m.top + ph / 2);
   };
   const hide = () => { cross.setAttribute('visibility', 'hidden'); hover.replaceChildren(); tip.hide(); };
-  overlay.addEventListener('pointermove', (ev) => {
+  const track = (ev) => {
     const rect = svg.getBoundingClientRect();
     const ms = xLo + ((ev.clientX - rect.left - m.left) / pw) * (xHi - xLo);
     let best = 0;
     dates.forEach((d, i) => { if (Math.abs(toMs(d) - ms) < Math.abs(toMs(dates[best]) - ms)) best = i; });
     showIdx(best);
-  });
-  overlay.addEventListener('pointerleave', hide);
+  };
+  overlay.addEventListener('pointermove', track);
+  overlay.addEventListener('pointerdown', track);
+  overlay.addEventListener('pointerleave', leaveHandler(hide));
   svg.addEventListener('blur', hide);
   svg.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowRight') { showIdx(Math.min(dates.length - 1, cur + 1)); ev.preventDefault(); }
@@ -224,7 +238,7 @@ export function lineChart(container, series, opts = {}) {
  * series: [{ name, color, values: Map(key -> number) }]
  */
 export function stackedColumns(container, weeks, series, opts = {}) {
-  const height = opts.height || 260;
+  const height = Math.round((opts.height || 260) * (isNarrow(container.clientWidth || 640) ? 0.85 : 1));
   container.replaceChildren();
   container.classList.add('chart');
   if (!weeks.length || !series.length) { container.appendChild(h('p', 'empty', 'No data for this selection.')); return; }
@@ -233,8 +247,8 @@ export function stackedColumns(container, weeks, series, opts = {}) {
   const xLabel = opts.xLabel || ((w) => dayLabel(w, false));
   const tipTitle = opts.tipTitle || ((w) => `Week of ${dayLabel(w, true)}`);
 
-  const width = Math.max(320, container.clientWidth || 640);
-  const m = { top: 12, right: 16, bottom: 28, left: 52 };
+  const width = Math.max(280, container.clientWidth || 640);
+  const m = { top: 12, right: 12, bottom: 28, left: isNarrow(width) ? 36 : 52 };
   const pw = width - m.left - m.right;
   const ph = height - m.top - m.bottom;
   const totals = weeks.map((w) => series.reduce((a, sr) => a + (sr.values.get(w) || 0), 0));
@@ -277,7 +291,8 @@ export function stackedColumns(container, weeks, series, opts = {}) {
       };
       const hide = () => { p.classList.remove('active'); tip.hide(); };
       hit.addEventListener('pointerenter', show);
-      hit.addEventListener('pointerleave', hide);
+      hit.addEventListener('pointerdown', show);
+      hit.addEventListener('pointerleave', leaveHandler(hide));
       hit.addEventListener('focus', show);
       hit.addEventListener('blur', hide);
     });
@@ -292,18 +307,18 @@ export function stackedColumns(container, weeks, series, opts = {}) {
  */
 export function categoryLine(container, categories, series, opts = {}) {
   const fmt = opts.format || formatTick;
-  const height = opts.height || 260;
+  const height = Math.round((opts.height || 260) * (isNarrow(container.clientWidth || 640) ? 0.85 : 1));
   container.replaceChildren();
   container.classList.add('chart');
   series = series.filter((sr) => sr.values.size);
   if (!series.length || !categories.length) { container.appendChild(h('p', 'empty', opts.empty || 'No data for this selection.')); return; }
   if (series.length >= 2) container.appendChild(legend(series, false));
 
-  const width = Math.max(320, container.clientWidth || 640);
+  const width = Math.max(280, container.clientWidth || 640);
   const ref = opts.refLine;
   const vals = series.flatMap((sr) => [...sr.values.values()].map((p) => p.value)).concat(ref ? [ref.value] : []);
   const yd = niceDomain(Math.min(...vals), Math.max(...vals), opts.zero);
-  const m = { top: 12, right: 16, bottom: 28, left: 52 };
+  const m = { top: 12, right: 12, bottom: 28, left: isNarrow(width) ? 40 : 52 };
   const pw = width - m.left - m.right;
   const ph = height - m.top - m.bottom;
   const band = pw / categories.length;
@@ -354,11 +369,13 @@ export function categoryLine(container, categories, series, opts = {}) {
     tip.show(rows, c.title || c.label, X(i), ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : m.top + ph / 2);
   };
   const hide = () => { cross.setAttribute('visibility', 'hidden'); tip.hide(); };
-  overlay.addEventListener('pointermove', (ev) => {
+  const track = (ev) => {
     const rect = svg.getBoundingClientRect();
     show(Math.max(0, Math.min(categories.length - 1, Math.floor((ev.clientX - rect.left - m.left) / band))));
-  });
-  overlay.addEventListener('pointerleave', hide);
+  };
+  overlay.addEventListener('pointermove', track);
+  overlay.addEventListener('pointerdown', track);
+  overlay.addEventListener('pointerleave', leaveHandler(hide));
   svg.addEventListener('blur', hide);
   svg.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowRight') { show(Math.min(categories.length - 1, cur + 1)); ev.preventDefault(); }

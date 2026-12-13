@@ -132,6 +132,11 @@ export function renderRpe({ state, settings }) {
       field('Exercise', select([{ value: 'all', label: 'All exercises' }, ...exOptions], rf.exerciseId, (v) => { rf.exerciseId = v; rf.variation = 'all'; rerender(); })),
       exercise ? field('Variation', select([{ value: 'all', label: 'All variations' }, { value: 'none', label: 'Standard only' }, ...variations.map((v) => ({ value: v.id, label: v.name }))],
         rf.variation, (v) => { rf.variation = v; rerender(); })) : null),
+    h('nav', { class: 'jump', 'aria-label': 'Sections' }, [
+      ['rpe-planned', 'Planned vs actual'], ['rpe-within', 'Within a workout'], ['rpe-readiness', 'Readiness'],
+      ['rpe-blocks', 'Mesocycles'], ['rpe-volume', 'Distribution & volume'],
+    ].map(([id, label]) => h('button', { type: 'button', class: 'chip-button', text: label,
+      onclick: () => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }))),
     h('div', { class: 'tiles' },
       tile('Average RPE', one(sum.avgRpe), `${sum.n} working sets with an RPE`),
       tile('Compared with target', sum.nPlanned ? signed(sum.avgDeviation) : '–',
@@ -140,7 +145,7 @@ export function renderRpe({ state, settings }) {
       tile('Compared with expected', sum.nExpected ? signed(sum.avgVsExpected) : '–',
         sum.nExpected ? 'positive: felt harder than his recent best predicts' : 'Needs 2+ earlier sessions of the same exercise')),
 
-    h('section', { class: 'card' },
+    h('section', { class: 'card', id: 'rpe-planned' },
       h('h2', { text: `Planned vs actual: ${subject}` }),
       h('p', { class: 'muted small', text: 'Logged RPE minus prescribed RPE, averaged per workout. Above the line: the sets felt harder than the program asked for.' }),
       box('dev'),
@@ -148,12 +153,12 @@ export function renderRpe({ state, settings }) {
       h('div', { class: 'two-col inner' },
         h('div', {},
           h('h3', { text: 'By prescribed RPE' }),
-          calib.length ? h('table', { class: 'data' },
+          calib.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
             h('thead', {}, h('tr', {}, ['Target', 'Sets', 'Avg RPE', 'Diff', 'Within ±0.5', 'Harder', 'Easier'].map((t, i) => h('th', { class: i ? 'r' : '', text: t })))),
             h('tbody', {}, calib.map((c) => h('tr', { class: c.n < MIN_N ? 'few' : '' },
               h('td', { text: `RPE ${c.target}` }), h('td', { class: 'r', text: String(c.n) }), h('td', { class: 'r', text: one(c.avgRpe) }),
               h('td', { class: 'r', text: signed(c.avgDeviation) }), h('td', { class: 'r', text: pct(c.onTarget) }),
-              h('td', { class: 'r', text: pct(c.over) }), h('td', { class: 'r', text: pct(c.under) }))))) : h('p', { class: 'empty', text: 'No target RPEs logged.' })),
+              h('td', { class: 'r', text: pct(c.over) }), h('td', { class: 'r', text: pct(c.under) })))))) : h('p', { class: 'empty', text: 'No target RPEs logged.' })),
         exercise ? null : h('div', {},
           h('h3', { text: 'By exercise' }),
           byEx.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'data' },
@@ -161,7 +166,7 @@ export function renderRpe({ state, settings }) {
             h('tbody', {}, byEx.map((e) => h('tr', { class: e.n < MIN_N ? 'few' : '' },
               h('td', { text: e.name }), h('td', { class: 'r', text: String(e.n) }), h('td', { class: 'r', text: signed(e.avgDeviation) })))))) : null))),
 
-    h('section', { class: 'card' },
+    h('section', { class: 'card', id: 'rpe-within' },
       h('h2', { text: `Within a workout: ${subject}` }),
       h('div', { class: 'two-col inner' },
         h('div', {},
@@ -175,12 +180,12 @@ export function renderRpe({ state, settings }) {
           tableToggle('drift', () => seriesTable(drift, signed)))),
       h('h3', { text: 'By position in the workout' }),
       h('p', { class: 'muted small', text: 'RPE compared with expected, by whether the exercise came 1st, 2nd, … in the workout.' }),
-      order.length ? h('table', { class: 'data narrow' },
+      order.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'data narrow' },
         h('thead', {}, h('tr', {}, h('th', { text: 'Position' }), h('th', { class: 'r', text: 'Sets' }), h('th', { class: 'r', text: 'RPE vs expected' }))),
-        h('tbody', {}, order.map((o) => h('tr', { class: o.n < MIN_N ? 'few' : '' }, h('td', { text: o.label }), h('td', { class: 'r', text: String(o.n) }), h('td', { class: 'r', text: signed(o.avg) })))))
+        h('tbody', {}, order.map((o) => h('tr', { class: o.n < MIN_N ? 'few' : '' }, h('td', { text: o.label }), h('td', { class: 'r', text: String(o.n) }), h('td', { class: 'r', text: signed(o.avg) }))))))
         : h('p', { class: 'empty', text: 'Not enough history yet.' })),
 
-    h('section', { class: 'card' },
+    h('section', { class: 'card', id: 'rpe-readiness' },
       h('h2', { text: `Strength and readiness from RPE: ${subject}` }),
       h('h3', { text: 'Harder or easier than expected' }),
       h('p', { class: 'muted small', text: 'For each set, the expected RPE comes from the weight, the reps and his best estimated 1RM on that exercise and variation in the previous 6 weeks (deload weeks left out). Above the line: harder than his recent best form predicts (fatigue; several in a row suggest a deload). Below: easier, he is getting stronger.' }),
@@ -198,7 +203,7 @@ export function renderRpe({ state, settings }) {
         box('load'))
         : h('p', { class: 'empty', text: 'Pick an exercise above to see this.' })),
 
-    h('section', { class: 'card' },
+    h('section', { class: 'card', id: 'rpe-blocks' },
       h('h2', { text: `Mesocycles: ${subject}` }),
       h('div', { class: 'filters' },
         field('Metric per week of the block', select(Object.entries(WAVE_METRICS).map(([k, m]) => ({ value: k, label: m.label })), rf.wave, (v) => { rf.wave = v; rerender(); }))),
@@ -221,7 +226,7 @@ export function renderRpe({ state, settings }) {
         })))) : h('p', { class: 'empty' }, 'No workouts belong to a training block yet. Add blocks under ', h('a', { href: '#/library', text: 'Library' }), '.'),
       h('p', { class: 'muted small', text: 'Averages leave out deload weeks.' })),
 
-    h('div', { class: 'two-col' },
+    h('div', { class: 'two-col', id: 'rpe-volume' },
       h('section', { class: 'card' },
         h('h2', { text: 'RPE distribution' }),
         h('p', { class: 'muted small', text: `Working sets per logged RPE: ${subject}.` }),

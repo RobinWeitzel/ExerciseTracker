@@ -13,8 +13,10 @@ Workouts are typed in from a training notebook, kept in the browser's own databa
   "Last time" shows what you did for that exercise before and can copy it.
   Each set has a prescribed (target) and an actual RPE; `90 4x5@8>7,7,8,8` fills both.
   Session RPE and duration are optional.
-  Shortcuts: `Ctrl+Enter` adds an exercise, `Ctrl+S` saves. The unsaved workout survives a reload.
-- **History**: every workout with Edit, Repeat (start a new workout with the same sets) and Delete.
+  Shortcuts: `Ctrl+Enter` adds an exercise, `Ctrl+S` saves, `Enter` in a set field jumps to the
+  same field of the next set (or adds one). The unsaved workout survives a reload.
+- **History**: workouts grouped by week with their block, with Edit, Repeat (start a new workout
+  with the same sets) and Delete (with Undo).
 - **Progress**: estimated 1RM, heaviest set, volume, reps, sets or average RPE for one exercise over
   time. Combine all variations, compare them side by side, or pick one. Also shows rep maxes,
   bodyweight and working sets per week by category.
@@ -113,10 +115,21 @@ work.pivot_table(index="block_week", columns="block", values="rpe_vs_target", ag
 A CSV from somewhere else also imports, as long as it has at least `date` and `exercise`
 columns (plus whichever set columns it has). Rows are grouped into workouts by date.
 
+## On a phone
+
+The layout adapts to phones: a tab bar at the bottom, sets as compact rows (weight, reps,
+target, RPE on one line), and a save bar that stays in reach. In Safari use *Share → Add to
+Home Screen* (Chrome: menu → *Install app*): it then opens full screen and works offline.
+
+Each device keeps its own data; they do not sync. To move workouts between laptop and phone,
+download the CSV on one and import it on the other with *Add to my data* (workouts with the
+same `workout_id` are updated, new ones added).
+
 ## Keeping the data safe
 
 The data lives in this browser's storage for this site only. Clearing site data, or using a
-different browser or computer, means starting empty. The app asks the browser to keep the data
+different browser or device, means starting empty. Safari can clear site data after 7 days
+without a visit unless the app is added to the home screen. The app asks the browser to keep the data
 and shows a reminder when changes haven't been exported for a week. Keep the CSVs somewhere safe.
 
 ## Hosting on GitHub Pages
@@ -138,7 +151,8 @@ npm test         # unit tests for the parser, CSV round trip and calculations (N
 Code layout: `js/model.js` (data shapes, e1RM, CSV rows), `js/parser.js` (quick entry),
 `js/csv.js`, `js/analysis.js`, `js/charts.js` (SVG charts), `js/db.js` (IndexedDB),
 `js/app.js` (log, history, progress, library, data), `js/rpe.js` (the RPE page), `js/ui.js`
-(DOM helpers), `js/demo.js` (made-up demo data).
+(DOM helpers and dialogs), `js/demo.js` (made-up demo data), `sw.js` (offline cache of the
+app files; bump `CACHE` when adding files), `manifest.webmanifest` and `icons/` (install).
 
 ### Adding another way to enter workouts
 
