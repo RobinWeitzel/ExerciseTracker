@@ -3,10 +3,12 @@
 // picked up as soon as it's online; the cache is the fallback when the network
 // fails or is too slow (weak gym wifi can leave a request hanging for a minute).
 // Workout data is not here: it lives in IndexedDB.
-const CACHE = 'exercise-tracker-v2';
+const CACHE = 'exercise-tracker-v3';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/style.css',
-  './js/app.js', './js/ui.js', './js/rpe.js', './js/model.js', './js/parser.js', './js/csv.js',
+  './js/app.js', './js/store.js', './js/log.js', './js/history.js', './js/progress.js', './js/rpe.js',
+  './js/library.js', './js/data.js', './js/welcome.js',
+  './js/ui.js', './js/model.js', './js/parser.js', './js/csv.js',
   './js/analysis.js', './js/charts.js', './js/db.js', './js/demo.js',
   './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png',

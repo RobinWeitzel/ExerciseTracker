@@ -160,11 +160,26 @@ npm test         # unit tests for the parser, CSV round trip, calculations and o
 
 The tests also run on GitHub on every push and pull request (`.github/workflows/test.yml`).
 
-Code layout: `js/model.js` (data shapes, e1RM, CSV rows), `js/parser.js` (quick entry),
-`js/csv.js`, `js/analysis.js`, `js/charts.js` (SVG charts), `js/db.js` (IndexedDB),
-`js/app.js` (welcome, log, history, progress, library, data), `js/rpe.js` (the RPE page), `js/ui.js`
-(DOM helpers and dialogs), `js/demo.js` (made-up demo data), `sw.js` (offline cache of the
-app files; bump `CACHE` when adding files), `manifest.webmanifest` and `icons/` (install).
+Code layout:
+
+| File | What it does |
+|---|---|
+| `js/app.js` | entry point: the router between pages, start-up |
+| `js/store.js` | shared state (data, settings), `route()` for re-rendering, small helpers |
+| `js/log.js` | the Log page: workout editor, the unsaved draft |
+| `js/history.js`, `js/progress.js`, `js/rpe.js`, `js/library.js` | one page each |
+| `js/data.js` | the Data page: CSV export/import, settings, demo data, reset; the top banner |
+| `js/welcome.js` | the first-visit choice between demo data and a clean start |
+| `js/model.js` | data shapes, e1RM, CSV rows, blocks, demo-data bookkeeping (no DOM) |
+| `js/parser.js`, `js/csv.js`, `js/analysis.js` | quick entry, CSV reading/writing, statistics (no DOM) |
+| `js/charts.js`, `js/ui.js` | SVG charts; DOM helpers and dialogs |
+| `js/db.js` | IndexedDB, with an in-memory fallback |
+| `js/demo.js` | made-up demo data |
+| `sw.js` | offline cache of the app files: list new files in `FILES` and bump `CACHE` (a test checks) |
+| `manifest.webmanifest`, `icons/` | install as an app |
+
+Pages only import `store.js` and the helpers, never `app.js`, so there are no circular imports
+(a test checks this too).
 
 ### Adding another way to enter workouts
 
