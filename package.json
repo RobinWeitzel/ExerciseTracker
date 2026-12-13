@@ -1,0 +1,10 @@
+{
+  "name": "exercise-tracker",
+  "private": true,
+  "type": "module",
+  "description": "Browser-only workout log with CSV export. No build step: the site is served as-is by GitHub Pages.",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "start": "python3 -m http.server 8000"
+  }
+}
