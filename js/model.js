@@ -307,8 +307,8 @@ export function workoutToNamed(workout, lib) {
 // 6 weeks before the day, leaving out deload weeks (at least 2 earlier sessions).
 // Inverting Epley gives the reps possible at that weight; the difference to the
 // reps done is the expected RIR, and 10 - RIR the expected RPE. (The best rather
-// than the average session is used because the average lags behind while he
-// gets stronger and is dragged down by deloads, which made every set look easy.)
+// than the average session is used because the average lags behind while the
+// lifter gets stronger and is dragged down by deloads, which made every set look easy.)
 
 export const EXPECTED_WINDOW_DAYS = 42;
 

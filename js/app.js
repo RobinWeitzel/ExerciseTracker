@@ -237,6 +237,14 @@ function draftToNamed(d) {
 // writing used to give the same draft a second id and store the workout twice.
 const saveDraft = exclusive(async () => {
   const { named, errors } = draftToNamed(draft);
+  // Deleted after it was opened (another tab, demo removal, a reload with an old draft):
+  // don't write it back silently. Turn it into a new workout, so a second Save keeps it.
+  if (draft.id && !state.workouts.some((w) => w.id === draft.id)) {
+    draft.id = null;
+    draft.dirty = true;
+    local.set(DRAFT_KEY, JSON.stringify(draft));
+    errors.unshift('This workout was deleted after you opened it (perhaps in another tab). Save again to keep it as a new workout, or use Clear to drop it.');
+  }
   draft.errors = errors;
   if (errors.length) { rerenderLog(); window.scrollTo(0, 0); return; }
   const lib = { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations], blocks: [...state.blocks] };
@@ -619,10 +627,15 @@ function renderHistory() {
         h('button', { class: 'small ghost danger', text: 'Delete', onclick: async () => {
           await db.write({ del: { workouts: [w.id] } });
           state.workouts = state.workouts.filter((x) => x.id !== w.id);
+          // If this workout is open in the editor, close it there too: saving the editor
+          // would otherwise write the deleted workout back. Undo reopens it, edits included.
+          const editing = draft.id === w.id ? draft : null;
+          if (editing) { draft = newDraft(); local.remove(DRAFT_KEY); }
           renderHistory();
           toast(`Deleted the workout of ${formatDate(w.date)}.`, { label: 'Undo', onclick: async () => {
             await db.write({ put: { workouts: [w] } });
             state.workouts.push(w);
+            if (editing && !draft.dirty) { draft = editing; local.set(DRAFT_KEY, JSON.stringify(draft)); }
             if (currentView === 'history') renderHistory();
           } }, 8000);
         } }))),

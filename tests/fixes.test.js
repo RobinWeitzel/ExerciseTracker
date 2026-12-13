@@ -142,3 +142,20 @@ test('time range: local calendar months, clamped to the end of the month', () =>
   assert.equal(rangeFrom('12', '2028-02-29'), '2027-02-28');
   assert.equal(rangeFrom('6', '2026-01-15'), '2025-07-15');
 });
+
+test('RPE drift: a top set is not mixed into back-off sets at the same weight and reps', async () => {
+  const { rpeDrift } = await import('../js/analysis.js');
+  const set = (setNo, type, rpe) => ({ entryId: 'e1', date: '2026-12-07', setNo, type, weightKg: 100, reps: 5, rpe });
+  // Top set 100×5 @ 8, then back-offs 100×5 @ 7, 8: the back-offs drift +1.
+  const drift = rpeDrift([set(1, 'top', 8), set(2, 'backoff', 7), set(3, 'backoff', 8)]);
+  assert.deepEqual(drift.map((d) => d.value), [1]);
+});
+
+test('block summary: weeks are calendar weeks, also when some workouts have no block week', async () => {
+  const { blockSummary } = await import('../js/analysis.js');
+  const row = (workoutId, date, blockWeek) => ({ blockId: 'b', workoutId, date, blockWeek, deload: false, type: 'working', rpe: 8 });
+  // Monday and Thursday of the same week; Thursday's workout has no week number.
+  const s = blockSummary([row('w1', '2026-12-07', 1), row('w2', '2026-12-10', null)]).get('b');
+  assert.equal(s.weeks, 1);
+  assert.equal(s.hardPerWeek, 2);
+});

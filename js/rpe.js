@@ -145,7 +145,7 @@ export function renderRpe({ state, settings }) {
         sum.nPlanned ? `${pct(sum.onTarget)} within ±0.5 · ${pct(sum.over)} harder · ${pct(sum.under)} easier` : 'No target RPEs logged'),
       tile('Hard sets per week', sum.hardSetsPerWeek == null ? '–' : String(round(sum.hardSetsPerWeek, 1)), `working sets at RPE ${HARD_SET_RPE} or more`),
       tile('Compared with expected', sum.nExpected ? signed(sum.avgVsExpected) : '–',
-        sum.nExpected ? 'positive: felt harder than his recent best predicts' : 'Needs 2+ earlier sessions of the same exercise')),
+        sum.nExpected ? 'positive: felt harder than your recent best predicts' : 'Needs 2+ earlier sessions of the same exercise')),
 
     h('section', { class: 'card', id: 'rpe-planned' },
       h('h2', { text: `Planned vs actual: ${subject}` }),
@@ -190,7 +190,7 @@ export function renderRpe({ state, settings }) {
     h('section', { class: 'card', id: 'rpe-readiness' },
       h('h2', { text: `Strength and readiness from RPE: ${subject}` }),
       h('h3', { text: 'Harder or easier than expected' }),
-      h('p', { class: 'muted small', text: 'For each set, the expected RPE comes from the weight, the reps and his best estimated 1RM on that exercise and variation in the previous 6 weeks (deload weeks left out). Above the line: harder than his recent best form predicts (fatigue; several in a row suggest a deload). Below: easier, he is getting stronger.' }),
+      h('p', { class: 'muted small', text: 'For each set, the expected RPE comes from the weight, the reps and your best estimated 1RM on that exercise and variation in the previous 6 weeks (deload weeks left out). Above the line: harder than your recent best form predicts (fatigue; several in a row suggest a deload). Below: easier, you are getting stronger.' }),
       box('expected'),
       tableToggle('expected', () => seriesTable(expected, signed)),
       h('h3', { text: 'Fixed weight or fixed RPE' }),
@@ -201,7 +201,7 @@ export function renderRpe({ state, settings }) {
             ? field('Weight × reps', loads.length ? select(loads.map((l) => ({ value: l.key, label: `${fmtW(l.weightKg)} × ${l.reps} (${l.sessions} sessions)` })), rf.load, (v) => { rf.load = v; rerender(); }) : h('span', { class: 'muted', text: 'No weight × reps done in 2+ sessions.' }))
             : [field('Reps', select(repOptions.map((r) => ({ value: String(r), label: String(r) })), String(rf.reps), (v) => { rf.reps = Number(v); rerender(); })),
               field('RPE at most', select([6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10].map((r) => ({ value: String(r), label: String(r) })), String(rf.maxRpe), (v) => { rf.maxRpe = Number(v); rerender(); }))]),
-        h('p', { class: 'muted small', text: rf.loadMode === 'rpeAtLoad' ? 'If the same weight feels easier over time, he got stronger, without relying on a 1RM formula.' : 'The heaviest set for that many reps that stayed at or below the RPE.' }),
+        h('p', { class: 'muted small', text: rf.loadMode === 'rpeAtLoad' ? 'If the same weight feels easier over time, you got stronger, without relying on a 1RM formula.' : 'The heaviest set for that many reps that stayed at or below the RPE.' }),
         box('load'))
         : h('p', { class: 'empty', text: 'Pick an exercise above to see this.' })),
 

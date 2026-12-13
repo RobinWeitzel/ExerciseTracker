@@ -101,7 +101,7 @@ otherwise 10 − RPE): `weight × (1 + (reps + RIR) / 30)`.
 variation in the 6 weeks before that day, leaving out deload weeks (at least two earlier
 sessions needed). Inverting Epley gives how many reps were possible at that weight; the reps
 done subtracted from that is the expected RIR, and `10 − RIR` the expected RPE. The best
-session (not the average) is used because an average lags behind while he gets stronger and
+session (not the average) is used because an average lags behind while you get stronger and
 is pulled down by deloads. Treat `rpe_vs_expected` as a relative signal: a run of positive
 workouts means more fatigue than usual.
 
@@ -155,8 +155,10 @@ The site is plain HTML, CSS and JavaScript modules with no build step.
 
 ```sh
 npm start        # serves the folder on http://localhost:8000 (needs Python 3)
-npm test         # unit tests for the parser, CSV round trip and calculations (Node 20+)
+npm test         # unit tests for the parser, CSV round trip, calculations and offline cache (Node 22+)
 ```
+
+The tests also run on GitHub on every push and pull request (`.github/workflows/test.yml`).
 
 Code layout: `js/model.js` (data shapes, e1RM, CSV rows), `js/parser.js` (quick entry),
 `js/csv.js`, `js/analysis.js`, `js/charts.js` (SVG charts), `js/db.js` (IndexedDB),
