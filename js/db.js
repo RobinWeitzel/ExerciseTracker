@@ -12,6 +12,17 @@ let memory = null; // Map per store when IndexedDB is not available
 
 export const isPersistent = () => !memory;
 
+// Upgrading the database (a new DB_VERSION) has to wait until every other open copy
+// of the app (another tab, the installed app) lets go of it.
+// - This copy lets go as soon as a newer one asks, then reloads to run the new code.
+//   The unsaved workout is kept in localStorage, so nothing is lost.
+// - While an older copy that doesn't do this is still open, the upgrade is "blocked".
+//   That is not an error: the request just waits. onBlocked lets the app ask the user
+//   to close the other copy. (Treating it as a failure used to switch this copy to the
+//   in-memory store, where everything logged is lost on reload.)
+let onBlocked = () => {};
+export function setBlockedHandler(fn) { onBlocked = fn; }
+
 function open() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
@@ -20,9 +31,13 @@ function open() {
         const db = req.result;
         for (const s of STORES) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => { db.close(); location.reload(); };
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
-      req.onblocked = () => reject(new Error('The database is open in another tab with an older version.'));
+      req.onblocked = () => onBlocked();
     });
   }
   return dbPromise;

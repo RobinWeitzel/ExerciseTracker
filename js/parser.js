@@ -23,6 +23,8 @@ const WEIGHT = /^(\d+(?:\.\d+)?)(kg|kgs|lb|lbs)?$/;
 const SETS_REPS = /^(\d+)x(\d+)$/;
 const UNIT = /^(kg|kgs|lb|lbs)$/;
 
+// Own keys only: "constructor" or "toString" must not be read as a set type.
+const typeOf = (t) => (Object.hasOwn(TYPE_TOKENS, t) ? TYPE_TOKENS[t] : null);
 const unitOf = (u) => (u ? (u.startsWith('lb') ? 'lb' : 'kg') : null);
 
 export function parseQuick(input, { lastWeight = null } = {}) {
@@ -50,7 +52,7 @@ export function parseQuick(input, { lastWeight = null } = {}) {
   for (let i = 0; i < tokens.length;) {
     const t = tokens[i];
     if (t === '|') { i++; continue; }
-    if (TYPE_TOKENS[t]) { pendingType = TYPE_TOKENS[t]; i++; continue; }
+    if (typeOf(t)) { pendingType = typeOf(t); i++; continue; }
 
     const sr = SETS_REPS.exec(t);
     if (sr) {
@@ -73,7 +75,7 @@ export function parseQuick(input, { lastWeight = null } = {}) {
         const out = [];
         while (i < tokens.length && out.length < n && NUM.test(tokens[i])) {
           const next = tokens[i + 1];
-          if (out.length > 0 && next && (SETS_REPS.test(next) || UNIT.test(next) || TYPE_TOKENS[next])) break;
+          if (out.length > 0 && next && (SETS_REPS.test(next) || UNIT.test(next) || typeOf(next))) break;
           out.push(Number(tokens[i])); i++;
         }
         return out;

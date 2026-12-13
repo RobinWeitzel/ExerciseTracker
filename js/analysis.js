@@ -1,5 +1,5 @@
 // Aggregations over flat set rows (see flattenRows in model.js). All weights in kg.
-import { weekStart } from './model.js';
+import { weekStart, toKg } from './model.js';
 
 export const METRICS = {
   e1rm: { label: 'Estimated 1RM', unit: 'weight', zero: false, agg: 'max', field: (r) => r.e1rmKg },
@@ -76,7 +76,7 @@ export function weeklySetsByCategory(rows) {
 export function bodyweightSeries(workouts) {
   return workouts
     .filter((w) => w.bodyweight != null)
-    .map((w) => ({ date: w.date, value: w.bodyweightUnit === 'lb' ? w.bodyweight * 0.45359237 : w.bodyweight }))
+    .map((w) => ({ date: w.date, value: toKg(w.bodyweight, w.bodyweightUnit) }))
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -211,6 +211,11 @@ export function loadOptions(rows, min = 2) {
   }).filter((o) => o.sessions >= min).sort((a, b) => b.sessions - a.sessions || b.weightKg - a.weightKg);
 }
 const round1 = (v) => Math.round(v * 10) / 10;
+
+/** The weight × reps option to show: the current one if it is still offered, else the most common, else none. */
+export function chooseLoad(loads, current) {
+  return loads.some((l) => l.key === current) ? current : loads[0]?.key ?? null;
+}
 
 export function rpeAtLoad(rows, weightKg, reps) {
   return perSession(withRpe(rows).filter((r) => r.reps === reps && r.weightKg != null && round1(r.weightKg) === weightKg), (r) => r.rpe);

@@ -1,5 +1,5 @@
 // Small DOM helpers shared by the views. Text is always set as text, never as HTML.
-import { formatDate } from './model.js';
+import { formatDate, todayISO } from './model.js';
 
 export function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -88,11 +88,32 @@ export const sortByCreated = (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) |
 export const SERIES_VARS = Array.from({ length: 8 }, (_, i) => `var(--series-${i + 1})`);
 export const OTHER_COLOR = 'var(--series-other)';
 
-export function rangeFrom(range) {
+/**
+ * First day of "the last N months", as YYYY-MM-DD. Works on the local calendar date
+ * (not UTC, which is a day behind after midnight in Europe), and keeps the end of the
+ * month: 3 months before 31 May is 28 Feb, not 3 March.
+ */
+export function rangeFrom(range, today = todayISO()) {
   if (range === 'all') return null;
-  const d = new Date();
-  d.setMonth(d.getMonth() - Number(range));
-  return d.toISOString().slice(0, 10);
+  let [y, m, d] = today.split('-').map(Number);
+  m -= Number(range);
+  while (m < 1) { m += 12; y -= 1; }
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${y}-${pad(m)}-${pad(Math.min(d, lastDay))}`;
+}
+
+/**
+ * Wrap an async action so that calling it again while it is still running does nothing.
+ * Stops a double tap on Save, or a held-down Ctrl+S, from saving the same workout twice.
+ */
+export function exclusive(fn) {
+  let busy = false;
+  return async (...args) => {
+    if (busy) return undefined;
+    busy = true;
+    try { return await fn(...args); } finally { busy = false; }
+  };
 }
 
 export function tile(label, value, sub) {

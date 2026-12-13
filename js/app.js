@@ -3,7 +3,8 @@ import {
   SET_TYPES, SET_TYPE_LABELS, UNITS, CSV_COLUMNS, uid, norm, key, todayISO, formatDate,
   parseNum, parseSeconds, formatSeconds, fromKg, round, findExercise, findVariation, findCategory,
   resolveNamedWorkout, workoutToNamed, flattenRows, rowToRecord, recordsToNamedWorkouts, summarizeSets,
-  blockFor, inferBlockShape, findBlock, parseIntList, weekStart, addDays, daysBetween,
+  blockFor, inferBlockShape, findBlock, parseIntList, weekStart, addDays, daysBetween, isISODate,
+  demoRemoval, tagAllAsDemo, tagLegacyDemo,
 } from './model.js';
 import { parseQuick } from './parser.js';
 import { toCSV, parseCSVObjects } from './csv.js';
@@ -11,7 +12,7 @@ import { lineChart, stackedColumns, formatTick } from './charts.js';
 import { METRICS, filterRows, dailyMetric, repMaxes, weeklySetsByCategory, bodyweightSeries } from './analysis.js';
 import { demoWorkouts } from './demo.js';
 import { renderRpe } from './rpe.js';
-import { h, $view, fill, toast, field, select, askForm, askConfirm, askPrompt, askAlert, sortByName, sortByCreated, SERIES_VARS, OTHER_COLOR, rangeFrom, tile, seriesTable } from './ui.js';
+import { h, $view, fill, toast, field, select, askForm, askConfirm, askPrompt, askAlert, sortByName, sortByCreated, SERIES_VARS, OTHER_COLOR, rangeFrom, tile, seriesTable, exclusive } from './ui.js';
 
 // ---------------------------------------------------------------------------
 // State
@@ -29,7 +30,7 @@ const local = {
 const settings = (() => {
   let saved = {};
   try { saved = JSON.parse(local.get(SETTINGS_KEY) || '{}'); } catch { /* ignore */ }
-  return { unit: 'kg', lastExport: null, demo: false, onboarded: false, ...saved, columns: { ...DEFAULT_COLUMNS, ...(saved.columns || {}) } };
+  return { unit: 'kg', lastExport: null, onboarded: false, ...saved, columns: { ...DEFAULT_COLUMNS, ...(saved.columns || {}) } };
 })();
 const saveSettings = () => local.set(SETTINGS_KEY, JSON.stringify(settings));
 
@@ -101,15 +102,19 @@ function renderBanner() {
     b.append(h('div', { class: 'banner warn' },
       h('span', { text: 'This browser does not let the app store data here, so everything is lost when the page closes. Open the app in a normal browser tab to keep your workouts.' })));
   }
-  if (settings.demo) {
+  const own = state.workouts.filter((w) => !w.demo);
+  const demoCount = state.workouts.length - own.length;
+  if (demoCount) {
     b.append(h('div', { class: 'banner warn' },
-      h('span', { text: 'You are looking at demo data (a made-up year of training).' }),
-      h('button', { class: 'small', text: 'Remove demo data', onclick: () => resetAll() })));
-    return;
+      h('span', { text: own.length
+        ? `${demoCount} made-up demo workouts are mixed in with your ${own.length} own workout${own.length === 1 ? '' : 's'}.`
+        : 'You are looking at demo data (a made-up year of training).' }),
+      h('button', { class: 'small', text: 'Remove demo data', onclick: removeDemo })));
   }
+  // The backup reminder is about the user's own workouts, also while demo data is loaded.
   if (!db.isPersistent()) return;
-  if (!state.workouts.length) return;
-  const lastChange = Math.max(...state.workouts.map((w) => w.updatedAt || 0));
+  if (!own.length) return;
+  const lastChange = Math.max(...own.map((w) => w.updatedAt || 0));
   const last = settings.lastExport;
   if (last && lastChange <= last) return;
   const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
@@ -186,7 +191,7 @@ function autoAssignBlock(d) {
 
 function draftToNamed(d) {
   const errors = [];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d.date)) errors.push('Pick a date.');
+  if (!isISODate(d.date)) errors.push('Pick a date.');
   const bw = parseNum(d.bodyweight);
   if (Number.isNaN(bw)) errors.push(`Bodyweight "${d.bodyweight}" is not a number.`);
   const week = parseNum(d.blockWeek);
@@ -228,7 +233,9 @@ function draftToNamed(d) {
   };
 }
 
-async function saveDraft() {
+// exclusive: a second Save (double tap, Ctrl+S held down) while the first is still
+// writing used to give the same draft a second id and store the workout twice.
+const saveDraft = exclusive(async () => {
   const { named, errors } = draftToNamed(draft);
   draft.errors = errors;
   if (errors.length) { rerenderLog(); window.scrollTo(0, 0); return; }
@@ -236,14 +243,21 @@ async function saveDraft() {
   const { workout, created } = resolveNamedWorkout(named, lib);
   const existing = state.workouts.find((w) => w.id === workout.id);
   workout.createdAt = existing?.createdAt ?? Date.now();
-  await db.write({ put: { ...created, workouts: [workout] } });
+  if (existing?.demo) workout.demo = true; // an edited demo workout is still removed with the demo data
+  try {
+    await db.write({ put: { ...created, workouts: [workout] } });
+  } catch (err) {
+    draft.errors = [`The workout could not be saved (${err?.message || err}). It is still here: try again, or download a CSV backup.`];
+    rerenderLog(); window.scrollTo(0, 0);
+    return;
+  }
   Object.assign(state, lib);
   state.workouts = [...state.workouts.filter((w) => w.id !== workout.id), workout];
   draft = newDraft(workout.date);
   local.remove(DRAFT_KEY);
   toast(`Saved workout of ${formatDate(workout.date)}.`, { href: `#edit-${workout.id}`, label: 'Edit' });
   if (location.hash !== '#log') location.hash = '#log'; else route();
-}
+});
 
 async function discardDraft() {
   if (draft.dirty && !(await askConfirm('The workout you are entering has not been saved. Discard it?', { title: 'Discard workout?', ok: 'Discard', danger: true }))) return;
@@ -564,7 +578,7 @@ function quickHelp() {
 
 document.addEventListener('keydown', (ev) => {
   if (currentView !== 'log' || document.querySelector('dialog[open]')) return;
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); saveDraft(); }
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') { ev.preventDefault(); if (!ev.repeat) saveDraft(); }
   if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); addEntry(); }
 });
 
@@ -793,8 +807,13 @@ function repMaxTable(rows, showVariation) {
       showVariation ? h('td', { text: r.variation || 'Standard' }) : null, h('td', { text: formatDate(r.date) }))))));
 }
 
+// Only a change of width needs new charts. Phones also fire resize when the keyboard or
+// the address bar shows or hides; redrawing then made the page jump.
 let resizeTimer;
+let lastWidth = window.innerWidth;
 window.addEventListener('resize', () => {
+  if (window.innerWidth === lastWidth) return;
+  lastWidth = window.innerWidth;
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => { if (currentView === 'progress' || currentView === 'rpe') VIEWS[currentView](); }, 150);
 });
@@ -1039,7 +1058,7 @@ async function copyCSV() {
   }
 }
 
-async function importNamed(named, mode) {
+async function importNamed(named, mode, { demo = false } = {}) {
   const lib = mode === 'replace'
     ? { categories: [], exercises: [], variations: [], blocks: [] }
     : { categories: [...state.categories], exercises: [...state.exercises], variations: [...state.variations], blocks: [...state.blocks] };
@@ -1053,7 +1072,8 @@ async function importNamed(named, mode) {
   lib.blocks = lib.blocks.map((b) => (knownBlocks.has(b.id) ? b : inferBlockShape(b, workouts)));
   const existing = new Set(state.workouts.map((w) => w.id));
   const replaced = mode === 'replace' ? 0 : workouts.filter((w) => existing.has(w.id)).length;
-  await db.write({ clear: mode === 'replace' ? db.STORES : [], put: { ...lib, workouts } });
+  const put = demo ? tagAllAsDemo({ ...lib, workouts }) : { ...lib, workouts };
+  await db.write({ clear: mode === 'replace' ? db.STORES : [], put });
   Object.assign(state, await db.loadAll());
   return { added: workouts.length - replaced, replaced };
 }
@@ -1073,13 +1093,13 @@ async function importCSVText(text, mode) {
 
 /** Delete everything and go back to the welcome screen (demo data or start clean). */
 async function resetAll() {
-  if (settings.demo || !state.workouts.length) {
-    const ok = await askConfirm(settings.demo
-      ? 'The demo workouts, blocks and exercises are removed. Afterwards you can start clean or load the demo again.'
-      : 'Everything stored in the app is removed and you start from the welcome screen.',
-    { title: settings.demo ? 'Remove the demo data?' : 'Reset the app?', ok: settings.demo ? 'Remove demo data' : 'Reset', danger: true });
+  const own = state.workouts.filter((w) => !w.demo).length;
+  if (!own) {
+    const ok = await askConfirm('Everything stored in the app is removed and you start from the welcome screen.',
+      { title: 'Reset the app?', ok: 'Reset', danger: true });
     if (!ok) return;
   } else {
+    // Asking for a typed word, because this deletes workouts the user logged.
     const answer = await askPrompt('Delete all your data?', '', {
       message: `This deletes ${state.workouts.length} workouts, all blocks and the whole library from this browser. Download a CSV first if you want a backup.`,
       label: 'Type DELETE to confirm', ok: 'Delete everything',
@@ -1088,7 +1108,7 @@ async function resetAll() {
   }
   await db.write({ clear: db.STORES });
   Object.assign(state, { categories: [], exercises: [], variations: [], blocks: [], workouts: [] });
-  Object.assign(settings, { demo: false, lastExport: null, onboarded: false });
+  Object.assign(settings, { lastExport: null, onboarded: false });
   saveSettings();
   draft = newDraft();
   local.remove(DRAFT_KEY);
@@ -1096,11 +1116,31 @@ async function resetAll() {
   if (location.hash !== '#log') location.hash = '#log'; else route();
 }
 
+/**
+ * Remove only the demo data: demo workouts, and the demo blocks, categories, exercises
+ * and variations that none of the user's own workouts use. The user's workouts stay.
+ */
+async function removeDemo() {
+  const del = demoRemoval(state);
+  const own = state.workouts.length - del.workouts.length;
+  const ok = await askConfirm(own
+    ? `The ${del.workouts.length} demo workouts are removed, with the demo blocks and exercises your own workouts don't use. Your ${own} own workout${own === 1 ? '' : 's'} stay.`
+    : 'The demo workouts, blocks and exercises are removed. Afterwards you can start clean or load the demo again.',
+  { title: 'Remove the demo data?', ok: 'Remove demo data', danger: true });
+  if (!ok) return;
+  await db.write({ del });
+  Object.assign(state, await db.loadAll());
+  if (draft.id && !state.workouts.some((w) => w.id === draft.id)) { draft = newDraft(); local.remove(DRAFT_KEY); }
+  if (!state.workouts.length) { Object.assign(settings, { lastExport: null, onboarded: false }); saveSettings(); }
+  toast('The demo data was removed.');
+  if (!state.workouts.length && location.hash !== '#log') location.hash = '#log'; else route();
+}
+
 async function loadDemo() {
   fill($view(), h('div', { class: 'welcome-screen' }, h('p', { class: 'loading', text: 'Creating a year of workouts…' })));
   await new Promise((r) => setTimeout(r, 30)); // let the message paint
-  await importNamed(demoWorkouts(), 'replace');
-  Object.assign(settings, { demo: true, onboarded: true, lastExport: null });
+  await importNamed(demoWorkouts(), 'replace', { demo: true });
+  Object.assign(settings, { onboarded: true, lastExport: null });
   saveSettings();
   draft = newDraft();
   local.remove(DRAFT_KEY);
@@ -1139,7 +1179,10 @@ async function renderData() {
   const rows = flattenRows(state);
   let importMode = 'merge';
   let persisted = null;
+  const demoCount = state.workouts.filter((w) => w.demo).length;
+  const hasDemo = demoCount > 0;
   try { persisted = await navigator.storage?.persisted?.(); } catch { /* unsupported */ }
+  if (currentView !== 'data') return; // the user moved on while we waited: don't draw over the new page
   const result = h('div', { role: 'status' });
   const fileInput = h('input', { type: 'file', accept: '.csv,text/csv' });
 
@@ -1169,8 +1212,6 @@ async function renderData() {
         if (importMode === 'replace' && state.workouts.length && !(await askConfirm('Everything currently stored in this browser is replaced by the contents of the file.', { title: 'Replace all data?', ok: 'Replace', danger: true }))) return;
         try {
           const r = await importCSVText(await file.text(), importMode);
-          if (importMode === 'replace') settings.demo = false;
-          saveSettings();
           toast(`Imported: ${r.added} new workout${r.added === 1 ? '' : 's'}, ${r.replaced} updated.`);
           renderData(); renderBanner();
         } catch (err) {
@@ -1201,11 +1242,13 @@ async function renderData() {
         } }) : null)),
     h('section', { class: 'card' },
       h('h2', { text: 'Demo data and reset' }),
-      settings.demo ? h('p', { text: 'The app currently holds the demo data (a made-up year of training).' })
+      hasDemo ? h('p', {}, `The app holds ${demoCount} made-up demo workouts. `,
+        h('button', { class: 'small', text: 'Remove demo data', onclick: removeDemo }), ' ',
+        h('span', { class: 'muted', text: 'Your own workouts and anything they use stay.' }))
         : !state.workouts.length ? h('p', {}, 'Want to see the app in use? ',
           h('button', { class: 'small', text: 'Load demo data', onclick: loadDemo }), ' ', h('span', { class: 'muted', text: 'A made-up year of training.' })) : null,
       h('p', { class: 'muted small', text: 'Reset deletes everything in this browser (workouts, blocks, library) and shows the welcome screen again, where you can start clean or load the demo.' }),
-      h('button', { class: 'danger', text: settings.demo ? 'Remove demo data' : 'Reset all data…', disabled: !state.workouts.length && !state.exercises.length && !state.blocks.length, onclick: resetAll })),
+      h('button', { class: 'danger', text: 'Reset all data…', disabled: !state.workouts.length && !state.exercises.length && !state.blocks.length, onclick: resetAll })),
   );
 }
 
@@ -1237,10 +1280,31 @@ work.groupby("date").rpe_vs_expected.mean().rolling(3).mean().plot()
 // ---------------------------------------------------------------------------
 // Start
 
+// Last resort for failed writes (storage full, a private window, …): every action writes
+// to the database before it changes what is on screen, so the screen still matches what
+// is stored. Say so instead of failing silently.
+window.addEventListener('unhandledrejection', (ev) => {
+  toast(`Something went wrong (${ev.reason?.message || ev.reason}). If you were saving or deleting, it did not happen.`, null, 10000);
+});
+
+db.setBlockedHandler(() => fill($view(), h('div', { class: 'card' },
+  h('h2', { text: 'Finishing an update' }),
+  h('p', { text: 'The app is still open in another tab or window with an older version. Close it, and this page continues on its own.' }))));
+
 async function start() {
   Object.assign(state, await db.loadAll()); // falls back to memory when the browser blocks storage
+  // Before demo data was tagged, settings.demo meant "all of it is demo".
+  if ('demo' in settings) {
+    if (settings.demo && !state.workouts.some((w) => w.demo)) {
+      const tagged = tagLegacyDemo(state);
+      if (tagged) { await db.write({ put: tagged }); Object.assign(state, await db.loadAll()); }
+      // Otherwise workouts were added since and the demo part can't be told apart:
+      // it is all treated as the user's own (full reset asks for DELETE).
+    }
+    delete settings.demo;
+    saveSettings();
+  }
   // Flags about data that is no longer there (storage blocked, or cleared by the browser) are stale.
-  if (!state.workouts.length && settings.demo) settings.demo = false;
   if (!db.isPersistent()) settings.onboarded = false;
   if (state.workouts.length) db.requestPersistence().catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {

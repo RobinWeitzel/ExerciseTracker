@@ -16,6 +16,15 @@ export function uid() {
 export const norm = (s) => String(s ?? '').trim().replace(/\s+/g, ' ');
 export const key = (s) => norm(s).toLowerCase();
 
+/** "lb", "lbs", "LB", "pounds" -> 'lb'; anything else -> 'kg'. */
+export function parseUnit(v) {
+  return LB_WORDS.includes(key(v)) ? 'lb' : 'kg';
+}
+const LB_WORDS = ['lb', 'lbs', 'pound', 'pounds'];
+const KG_WORDS = ['kg', 'kgs', 'kilo', 'kilos', 'kilogram', 'kilograms'];
+/** True for a blank unit or one parseUnit recognises (used to reject typos on import). */
+export const isKnownUnit = (v) => !norm(v) || LB_WORDS.includes(key(v)) || KG_WORDS.includes(key(v));
+
 export function toKg(weight, unit) {
   if (weight == null || Number.isNaN(weight)) return null;
   return unit === 'lb' ? weight * LB_TO_KG : weight;
@@ -70,8 +79,8 @@ export function parseSeconds(v) {
 }
 export function formatSeconds(sec) {
   if (sec == null || sec === '') return '';
-  sec = Number(sec);
-  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.round(sec % 60);
+  sec = Math.round(Number(sec)); // round first: 59.6 is 1:00, not 0:60
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   const pad = (n) => String(n).padStart(2, '0');
   return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
@@ -80,6 +89,13 @@ export function parseNum(v) {
   const s = norm(v).replace(',', '.');
   if (!s) return null;
   return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+}
+
+/** A real calendar date as YYYY-MM-DD: "2026-02-31" and "2026-13-01" are not. */
+export function isISODate(v) {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(v + 'T00:00:00Z');
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
 export const DAY_MS = 86400000;
@@ -168,6 +184,7 @@ export function inferBlockShape(block, workouts) {
 // }
 
 export function resolveNamedWorkout(named, lib) {
+  if (!isISODate(named.date)) throw new Error(`"${named.date}" is not a valid date (YYYY-MM-DD).`);
   lib.blocks = lib.blocks || [];
   const created = { categories: [], exercises: [], variations: [], blocks: [] };
   const entries = [];
@@ -202,7 +219,7 @@ export function resolveNamedWorkout(named, lib) {
       id: ne.id || uid(),
       exerciseId: ex.id,
       variationId,
-      unit: ne.unit === 'lb' ? 'lb' : 'kg',
+      unit: parseUnit(ne.unit),
       notes: norm(ne.notes),
       sets: (ne.sets || []).map(cleanSet),
     });
@@ -228,7 +245,7 @@ export function resolveNamedWorkout(named, lib) {
     blockWeek: blockId ? num(named.blockWeek) : null,
     deload: blockId ? !!named.deload : false,
     bodyweight: num(named.bodyweight),
-    bodyweightUnit: named.bodyweightUnit === 'lb' ? 'lb' : 'kg',
+    bodyweightUnit: parseUnit(named.bodyweightUnit),
     sessionRpe: num(named.sessionRpe),
     durationMin: num(named.durationMin),
     notes: norm(named.notes),
@@ -411,9 +428,12 @@ export function recordsToNamedWorkouts(records) {
   records.forEach((rec, i) => {
     const line = i + 2;
     const date = norm(rec.date);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { errors.push(`Line ${line}: date "${rec.date}" is not YYYY-MM-DD`); return; }
+    if (!isISODate(date)) { errors.push(`Line ${line}: date "${rec.date}" is not a valid YYYY-MM-DD date`); return; }
     const exercise = norm(rec.exercise);
     if (!exercise) { errors.push(`Line ${line}: no exercise`); return; }
+    for (const col of ['unit', 'bodyweight_unit']) {
+      if (!isKnownUnit(rec[col])) errors.push(`Line ${line}: unit "${rec[col]}" in ${col} is not kg or lb`);
+    }
     const wKey = norm(rec.workout_id) || `date:${date}`;
     let w = workouts.get(wKey);
     if (!w) {
@@ -421,7 +441,7 @@ export function recordsToNamedWorkouts(records) {
         id: norm(rec.workout_id) || undefined, date,
         block: norm(rec.block), blockWeek: num(rec.block_week, 'block_week', line), deload: parseBool(rec.deload),
         bodyweight: num(rec.bodyweight, 'bodyweight', line),
-        bodyweightUnit: norm(rec.bodyweight_unit) || 'kg',
+        bodyweightUnit: parseUnit(rec.bodyweight_unit),
         sessionRpe: num(rec.session_rpe, 'session_rpe', line),
         durationMin: num(rec.duration_min, 'duration_min', line),
         notes: rec.workout_notes ?? '', entries: [], _entries: new Map(),
@@ -434,7 +454,7 @@ export function recordsToNamedWorkouts(records) {
       e = {
         id: norm(rec.entry_id) || undefined,
         category: rec.category, exercise, variation: rec.variation,
-        unit: norm(rec.unit) === 'lb' ? 'lb' : 'kg',
+        unit: parseUnit(rec.unit),
         notes: rec.entry_notes ?? '', sets: [],
       };
       w._entries.set(eKey, e);
@@ -498,4 +518,50 @@ export function summarizeSets(sets, unit = 'kg') {
     if (g.type !== 'working') t = `${SET_TYPE_LABELS[g.type]}: ${t}`;
     return t;
   }).join(' · ');
+}
+
+// ---------------------------------------------------------------------------
+// Demo data. Demo workouts and the library items made for them carry demo: true,
+// so they can be removed without touching anything the user logged or created.
+
+const LIBRARY = ['categories', 'exercises', 'variations', 'blocks'];
+
+/** Ids to delete for "Remove demo data": demo workouts, and demo library items nothing left uses. */
+export function demoRemoval(state) {
+  const kept = state.workouts.filter((w) => !w.demo);
+  const usedEx = new Set();
+  const usedVr = new Set();
+  const usedBl = new Set();
+  for (const w of kept) {
+    if (w.blockId) usedBl.add(w.blockId);
+    for (const e of w.entries) { usedEx.add(e.exerciseId); if (e.variationId) usedVr.add(e.variationId); }
+  }
+  const exercises = new Set(state.exercises.filter((e) => e.demo && !usedEx.has(e.id)).map((e) => e.id));
+  const usedCat = new Set(state.exercises.filter((e) => !exercises.has(e.id)).map((e) => e.categoryId));
+  return {
+    workouts: state.workouts.filter((w) => w.demo).map((w) => w.id),
+    exercises: [...exercises],
+    // A variation the user added to a demo exercise that goes would be left without its exercise.
+    variations: state.variations.filter((v) => (v.demo && !usedVr.has(v.id)) || exercises.has(v.exerciseId)).map((v) => v.id),
+    categories: state.categories.filter((c) => c.demo && !usedCat.has(c.id)).map((c) => c.id),
+    blocks: state.blocks.filter((b) => b.demo && !usedBl.has(b.id)).map((b) => b.id),
+  };
+}
+
+/** Copies of every workout and library item, marked as demo data. */
+export function tagAllAsDemo(state) {
+  return Object.fromEntries(['workouts', ...LIBRARY].map((s) => [s, (state[s] || []).map((o) => ({ ...o, demo: true }))]));
+}
+
+/**
+ * Data loaded as demo before demo data was tagged. All of it was written in one go,
+ * so if every workout was last changed within a minute of the first, it is all demo
+ * and is tagged. Otherwise the user has added or edited workouts since and the demo
+ * part can't be told apart: returns null.
+ */
+export function tagLegacyDemo(state, windowMs = 60000) {
+  if (!state.workouts.length) return null;
+  const times = state.workouts.map((w) => w.updatedAt ?? 0);
+  if (Math.max(...times) - Math.min(...times) > windowMs) return null;
+  return tagAllAsDemo(state);
 }
